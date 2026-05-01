@@ -538,15 +538,18 @@ def main():
             print(f"\nSkipping {simulation_name} (calculate=False)")
             continue
 
+        individual_file = os.path.join(
+            output_dir,
+            f"sionna_channels_{simulation_name}_K{sionna_globals['K']}_N{sionna_globals['N']}"
+            f"_depth{sionna_globals['max_depth']}_los{sionna_globals['los']}.npz"
+        )
+        if os.path.exists(individual_file):
+            print(f"\nSkipping {simulation_name} (file already exists: {individual_file})")
+            processed_scenarios.append(simulation_name)
+            continue
+
         channel_matrix = compute_channels_for_scenario(situation)
         if channel_matrix is not None:
-            # Save individual file for this situation with parameters in filename
-            individual_file = os.path.join(
-                output_dir,
-                f"sionna_channels_{simulation_name}_K{sionna_globals['K']}_N{sionna_globals['N']}"
-                f"_depth{sionna_globals['max_depth']}_los{sionna_globals['los']}.npz"
-            )
-
             print(f"\n{'='*60}")
             print(f"Saving results for {simulation_name}...")
             print(f"{'='*60}")
