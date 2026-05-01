@@ -182,12 +182,50 @@ def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor) -> np.ndarray:
 
     return h_numpy
 
-def compute_channels_for_scenario(situation: Situation) -> ChannelMatrix | None:
+def get_checkpoint_path(situation: Situation, output_dir: str) -> str:
+    """Get the checkpoint file path for a scenario."""
+    simulation_name = situation['simulation_name']
+    return os.path.join(
+        output_dir,
+        f"checkpoint_{simulation_name}_K{sionna_globals['K']}_N{sionna_globals['N']}.npz"
+    )
+
+
+def save_checkpoint(channel_matrix: ChannelMatrix, processed_indices: set, checkpoint_path: str):
+    """Save checkpoint with current progress."""
+    np.savez(
+        checkpoint_path,
+        channel_matrix=np.array([channel_matrix], dtype=object),
+        processed_indices=np.array(list(processed_indices))
+    )
+    print(f"\n✓ Checkpoint saved: {len(processed_indices)} grid points processed")
+
+
+def load_checkpoint(checkpoint_path: str) -> Tuple[ChannelMatrix | None, set]:
+    """Load checkpoint if it exists."""
+    if not os.path.exists(checkpoint_path):
+        return None, set()
+
+    try:
+        data = np.load(checkpoint_path, allow_pickle=True)
+        channel_matrix = data['channel_matrix'][0]
+        processed_indices = set(data['processed_indices'].tolist())
+        print(f"✓ Loaded checkpoint: {len(processed_indices)} grid points already processed")
+        return channel_matrix, processed_indices
+    except Exception as e:
+        print(f"Warning: Could not load checkpoint: {e}")
+        return None, set()
+
+
+CHECKPOINT_INTERVAL = 500  # Save every N grid points
+
+
+def compute_channels_for_scenario(situation: Situation, output_dir: str) -> ChannelMatrix | None:
     """Compute all channel matrices for a single scenario."""
     global sionna_globals
     K = sionna_globals['K']
     N = sionna_globals['N']
-    
+
     simulation_name = situation['simulation_name']
     print(f"\n{'='*60}")
     print(f"Processing scenario: {simulation_name}")
@@ -198,6 +236,10 @@ def compute_channels_for_scenario(situation: Situation) -> ChannelMatrix | None:
         print(f"Error: Scene file not found: {scene_path}")
         return None
 
+    # Check for existing checkpoint
+    checkpoint_path = get_checkpoint_path(situation, output_dir)
+    channel_matrix, processed_indices = load_checkpoint(checkpoint_path)
+
     print(f"Loading scene: {scene_path}")
     scene = load_scene(scene_path)
     scene.frequency = 3.5e9
@@ -207,23 +249,28 @@ def compute_channels_for_scenario(situation: Situation) -> ChannelMatrix | None:
     grid_width = int(situation['width'] / situation['resolution'])
     grid_height = int(situation['height'] / situation['resolution'])
 
-    channel_matrix = ChannelMatrix()
-    channel_matrix.situation_name = simulation_name
-    channel_matrix.metadata = {
-        'K': K,
-        'N': N,
-        'max_depth': sionna_globals['max_depth'],
-        'los': sionna_globals['los'],
-        'specular_reflection': sionna_globals['specular_reflection'],
-        'diffuse_reflection': sionna_globals['diffuse_reflection'],
-        'refraction': sionna_globals['refraction'],
-        'seed': sionna_globals['seed'],
-        'width': situation['width'],
-        'height': situation['height'],
-        'resolution': situation['resolution'],
-        'grid_width': grid_width,
-        'grid_height': grid_height
-    }
+    if channel_matrix is None:
+        channel_matrix = ChannelMatrix()
+        channel_matrix.situation_name = simulation_name
+        channel_matrix.metadata = {
+            'K': K,
+            'N': N,
+            'max_depth': sionna_globals['max_depth'],
+            'los': sionna_globals['los'],
+            'specular_reflection': sionna_globals['specular_reflection'],
+            'diffuse_reflection': sionna_globals['diffuse_reflection'],
+            'refraction': sionna_globals['refraction'],
+            'seed': sionna_globals['seed'],
+            'width': situation['width'],
+            'height': situation['height'],
+            'resolution': situation['resolution'],
+            'grid_width': grid_width,
+            'grid_height': grid_height
+        }
+    else:
+        # Ensure metadata is up to date
+        channel_matrix.metadata['grid_width'] = grid_width
+        channel_matrix.metadata['grid_height'] = grid_height
 
     transmitter = situation['transmitter']
     ris_points = situation['ris_points']
@@ -289,8 +336,11 @@ def compute_channels_for_scenario(situation: Situation) -> ChannelMatrix | None:
     source_actors: List[Actor] = [actor_T] + actors_P
     source_points: List[Point] = [transmitter] + ris_points
 
+    remaining_points = len(grid_points) - len(processed_indices)
     print(f"Processing {len(source_actors)} sources × {len(grid_points)} grid points = {len(source_actors) * len(grid_points)} channels")
     print(f"(Skipped {grid_width * grid_height - len(grid_points)} points inside buildings)")
+    if processed_indices:
+        print(f"(Resuming: {len(processed_indices)} already processed, {remaining_points} remaining)")
     print(f"Sources: {[sa.name for sa in source_actors]}")
 
     # Initialize logging structures
@@ -301,10 +351,10 @@ def compute_channels_for_scenario(situation: Situation) -> ChannelMatrix | None:
         'total_blocked': 0,
         'by_source': {},
         'channel_powers': [],
-        'error_types': {},  # Track error type frequency
-        'errors_logged': 0  # Count of detailed errors printed
+        'error_types': {},
+        'errors_logged': 0
     }
-    MAX_DETAILED_ERRORS = 10  # Print full traceback for first N errors
+    MAX_DETAILED_ERRORS = 10
 
     for source_actor, source_point in zip(source_actors, source_points):
         source_name = source_actor.name
@@ -317,7 +367,13 @@ def compute_channels_for_scenario(situation: Situation) -> ChannelMatrix | None:
             'error_types': {}
         }
 
-    for grid_x, grid_y, point in tqdm(grid_points, desc="Grid points"):
+    points_since_checkpoint = 0
+
+    for grid_idx, (grid_x, grid_y, point) in enumerate(tqdm(grid_points, desc="Grid points")):
+        # Skip already processed points
+        if grid_idx in processed_indices:
+            continue
+
         is_ris_dest = point in ris_points
         dim_dest = N if is_ris_dest else K
 
@@ -392,6 +448,18 @@ def compute_channels_for_scenario(situation: Situation) -> ChannelMatrix | None:
                 gc.collect()
                 scene = load_scene(scene_path)
                 scene.frequency = 3.5e9
+
+        # Mark this grid point as processed and check for checkpoint
+        processed_indices.add(grid_idx)
+        points_since_checkpoint += 1
+
+        if points_since_checkpoint >= CHECKPOINT_INTERVAL:
+            save_checkpoint(channel_matrix, processed_indices, checkpoint_path)
+            points_since_checkpoint = 0
+
+    # Final checkpoint save
+    if points_since_checkpoint > 0:
+        save_checkpoint(channel_matrix, processed_indices, checkpoint_path)
 
     del scene
     gc.collect()
@@ -548,7 +616,7 @@ def main():
             processed_scenarios.append(simulation_name)
             continue
 
-        channel_matrix = compute_channels_for_scenario(situation)
+        channel_matrix = compute_channels_for_scenario(situation, output_dir)
         if channel_matrix is not None:
             print(f"\n{'='*60}")
             print(f"Saving results for {simulation_name}...")
@@ -563,6 +631,12 @@ def main():
             print(f"✓ Saved to {individual_file}")
             print(f"  File size: {file_size_mb:.2f} MB")
             processed_scenarios.append(simulation_name)
+
+            # Remove checkpoint file after successful save
+            checkpoint_path = get_checkpoint_path(situation, output_dir)
+            if os.path.exists(checkpoint_path):
+                os.remove(checkpoint_path)
+                print(f"✓ Removed checkpoint file")
 
     print(f"\n{'='*60}")
     if processed_scenarios:
