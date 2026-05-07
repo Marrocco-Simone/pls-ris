@@ -1,5 +1,16 @@
 import argparse
 import glob
+import os
+
+for thread_env_var in (
+    'OMP_NUM_THREADS',
+    'OPENBLAS_NUM_THREADS',
+    'MKL_NUM_THREADS',
+    'VECLIB_MAXIMUM_THREADS',
+    'NUMEXPR_NUM_THREADS',
+):
+    os.environ.setdefault(thread_env_var, '1')
+
 import matplotlib.colors
 import numpy as np
 import matplotlib.pyplot as plt
@@ -7,7 +18,6 @@ import matplotlib.pyplot as plt
 import PyQt6
 from typing import List, Tuple, Literal, Dict, TypedDict, TypeVar
 from numpy import ndarray
-import os
 from tqdm import tqdm
 import time
 from multiprocess import Pool, cpu_count # pyright: ignore[reportAttributeAccessIssue]
@@ -130,7 +140,7 @@ results_folder = ''
 results_folder_pdf = ''
 results_folder_data = ''
 
-max_cpu_count = 20
+max_cpu_count = 100
 parallel_processing = True
 
 def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
@@ -941,12 +951,12 @@ def ber_heatmap_reflection_simulation(
         if parallel_processing:
             n_processes = min(cpu_count(), max_cpu_count)
             print(f"Using {n_processes} CPU cores for parallel processing.")
-            pool = Pool(processes=n_processes)
-            results = list(tqdm(
-                pool.imap(multithread_fn, points_list),
-                total=len(points_list),
-                desc="Processing grid points"
-            ))
+            with Pool(processes=n_processes) as pool:
+                results = list(tqdm(
+                    pool.imap(multithread_fn, points_list),
+                    total=len(points_list),
+                    desc="Processing grid points"
+                ))
         else:
             print("Parallel processing is disabled. Processing grid points sequentially.")
             results = []
