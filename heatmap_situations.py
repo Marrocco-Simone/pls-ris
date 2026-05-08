@@ -115,6 +115,122 @@ situations: List[Situation] = [
         ]
     },
     {
+        "simulation_name": "RISs in series, only final",
+        "calculate": True,
+        "force_recompute": True,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.5,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 10, 'height': 10},
+            {'x': 2, 'y': 4, 'width': 7, 'height': 1},
+        ],
+        "transmitter": {'x': 1, 'y': 1},
+        "ris_points": [
+            {'x': 0, 'y': 9}, 
+            {'x': 10, 'y': 9}
+        ],
+        "receivers": [
+            {'x': 16, 'y': 14}, 
+            {'x': 12, 'y': 18}
+        ]
+    },
+    {
+        "simulation_name": "RISs in series",
+        "calculate": True,
+        "force_recompute": True,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.5,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 10, 'height': 10},
+            {'x': 3, 'y': 4, 'width': 7, 'height': 1},
+            {'x': 15, 'y': 10, 'width': 5, 'height': 1},
+            {'x': 9, 'y': 0, 'width': 1, 'height': 8},
+            {'x': 5, 'y': 7, 'width': 7, 'height': 1},
+        ],
+        "transmitter": {'x': 1, 'y': 1},
+        "ris_points": [
+            {'x': 0, 'y': 9},
+            {'x': 10, 'y': 9},
+            {'x': 18, 'y': 6},
+        ],
+        "receivers": [
+            {'x': 4, 'y': 5},
+            {'x': 14, 'y': 16},
+            {'x': 12, 'y': 18},
+            {'x': 11, 'y': 3},
+            {'x': 15, 'y': 1},
+        ]
+    },
+    {
+        "simulation_name": "RISs in parallel",
+        "calculate": True,
+        "force_recompute": True,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.5,
+        "buildings": [
+            { 'x': 8, 'y': 0, 'width': 1, 'height': 7 },
+            { 'x': 12, 'y': 0, 'width': 1, 'height': 7 },
+            { 'x': 8, 'y': 11, 'width': 6, 'height': 1 },
+            { 'x': 8, 'y': 15, 'width': 5, 'height': 5 },
+        ],
+        "transmitter": {'x': 10, 'y': 1},
+        "ris_points": [
+            {'x': 10, 'y': 10},
+            {'x': 2, 'y': 2},
+            {'x': 18, 'y': 18},
+            {'x': 2, 'y': 18},
+            {'x': 18, 'y': 3},
+        ],
+        "receivers": [
+            {'x': 10, 'y': 12},
+            {'x': 5, 'y': 13},
+            {'x': 15, 'y': 7},
+        ]
+    },
+    {
+        "simulation_name": "Single Reflection - More Resolution",
+        "calculate": True,
+        "force_recompute": True,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.05,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
+            {'x': 8, 'y': 0, 'width': 12, 'height': 8},
+        ],
+        "transmitter": {'x': 3,'y': 3},
+        "ris_points": [
+            {'x': 7,'y': 9}
+        ],
+        "receivers": [
+            {'x': 16,'y': 11},
+            {'x': 10,'y': 18}
+        ]
+    },
+        {
+        "simulation_name": "Single Reflection - More Resolution No RIS",
+        "calculate": True,
+        "force_recompute": True,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.05,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
+            {'x': 8, 'y': 0, 'width': 12, 'height': 8},
+        ],
+        "transmitter": {'x': 3,'y': 3},
+        "ris_points": [
+            # {'x': 7,'y': 9}
+        ],
+        "receivers": [
+            {'x': 16,'y': 11},
+            {'x': 10,'y': 18}
+        ]
+    },
+        {
         "simulation_name": "Single Reflection - Rich Multipath",
         "calculate": False,
         "force_recompute": False,
@@ -185,122 +301,6 @@ situations: List[Situation] = [
             {'x': 16,'y': 11},
             {'x': 14,'y': 11},
             {'x': 12,'y': 11}
-        ]
-    },
-    {
-        "simulation_name": "RISs in series, only final",
-        "calculate": False,
-        "force_recompute": False,
-        "width": 20,
-        "height": 20,
-        "resolution": 0.5,
-        "buildings": [
-            {'x': 0, 'y': 10, 'width': 10, 'height': 10},
-            {'x': 2, 'y': 4, 'width': 7, 'height': 1},
-        ],
-        "transmitter": {'x': 1, 'y': 1},
-        "ris_points": [
-            {'x': 0, 'y': 9}, 
-            {'x': 10, 'y': 9}
-        ],
-        "receivers": [
-            {'x': 16, 'y': 14}, 
-            {'x': 12, 'y': 18}
-        ]
-    },
-    {
-        "simulation_name": "RISs in series",
-        "calculate": False,
-        "force_recompute": False,
-        "width": 20,
-        "height": 20,
-        "resolution": 0.5,
-        "buildings": [
-            {'x': 0, 'y': 10, 'width': 10, 'height': 10},
-            {'x': 3, 'y': 4, 'width': 7, 'height': 1},
-            {'x': 15, 'y': 10, 'width': 5, 'height': 1},
-            {'x': 9, 'y': 0, 'width': 1, 'height': 8},
-            {'x': 5, 'y': 7, 'width': 7, 'height': 1},
-        ],
-        "transmitter": {'x': 1, 'y': 1},
-        "ris_points": [
-            {'x': 0, 'y': 9},
-            {'x': 10, 'y': 9},
-            {'x': 18, 'y': 6},
-        ],
-        "receivers": [
-            {'x': 4, 'y': 5},
-            {'x': 14, 'y': 16},
-            {'x': 12, 'y': 18},
-            {'x': 11, 'y': 3},
-            {'x': 15, 'y': 1},
-        ]
-    },
-    {
-        "simulation_name": "RISs in parallel",
-        "calculate": False,
-        "force_recompute": False,
-        "width": 20,
-        "height": 20,
-        "resolution": 0.5,
-        "buildings": [
-            { 'x': 8, 'y': 0, 'width': 1, 'height': 7 },
-            { 'x': 12, 'y': 0, 'width': 1, 'height': 7 },
-            { 'x': 8, 'y': 11, 'width': 6, 'height': 1 },
-            { 'x': 8, 'y': 15, 'width': 5, 'height': 5 },
-        ],
-        "transmitter": {'x': 10, 'y': 1},
-        "ris_points": [
-            {'x': 10, 'y': 10},
-            {'x': 2, 'y': 2},
-            {'x': 18, 'y': 18},
-            {'x': 2, 'y': 18},
-            {'x': 18, 'y': 3},
-        ],
-        "receivers": [
-            {'x': 10, 'y': 12},
-            {'x': 5, 'y': 13},
-            {'x': 15, 'y': 7},
-        ]
-    },
-    {
-        "simulation_name": "Single Reflection - More Resolution",
-        "calculate": True,
-        "force_recompute": True,
-        "width": 20,
-        "height": 20,
-        "resolution": 0.05,
-        "buildings": [
-            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
-            {'x': 8, 'y': 0, 'width': 12, 'height': 8},
-        ],
-        "transmitter": {'x': 3,'y': 3},
-        "ris_points": [
-            {'x': 7,'y': 9}
-        ],
-        "receivers": [
-            {'x': 16,'y': 11},
-            {'x': 10,'y': 18}
-        ]
-    },
-        {
-        "simulation_name": "Single Reflection - More Resolution No RIS",
-        "calculate": True,
-        "force_recompute": True,
-        "width": 20,
-        "height": 20,
-        "resolution": 0.05,
-        "buildings": [
-            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
-            {'x': 8, 'y': 0, 'width': 12, 'height': 8},
-        ],
-        "transmitter": {'x': 3,'y': 3},
-        "ris_points": [
-            # {'x': 7,'y': 9}
-        ],
-        "receivers": [
-            {'x': 16,'y': 11},
-            {'x': 10,'y': 18}
         ]
     },
 ]
