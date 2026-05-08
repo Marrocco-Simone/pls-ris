@@ -283,4 +283,24 @@ situations: List[Situation] = [
             {'x': 10,'y': 18}
         ]
     },
+        {
+        "simulation_name": "Single Reflection - More Resolution No RIS",
+        "calculate": True,
+        "force_recompute": True,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.05,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
+            {'x': 8, 'y': 0, 'width': 12, 'height': 8},
+        ],
+        "transmitter": {'x': 3,'y': 3},
+        "ris_points": [
+            # {'x': 7,'y': 9}
+        ],
+        "receivers": [
+            {'x': 16,'y': 11},
+            {'x': 10,'y': 18}
+        ]
+    },
 ]
