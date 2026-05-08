@@ -27,6 +27,8 @@ warnings.filterwarnings('ignore', category=RuntimeWarning)
 from diagonalization import (
   calculate_ris_reflection_matrice,
   unify_ris_reflection_matrices,
+  verify_matrix_is_diagonal,
+  print_effective_channel,
   compute_null_space_basis,
   batch_generate_p_vectors
 )
@@ -34,7 +36,8 @@ from ber import (
     simulate_ssk_transmission_reflection,
     simulate_ssk_transmission_direct,
     simulate_ssk_batch_direct,
-    simulate_ssk_batch_with_effective_channels
+    simulate_ssk_batch_reflection,
+    simulate_ssk_batch_ris
 )
 from noise_power_utils import (
     calculate_channel_power,
@@ -46,6 +49,7 @@ from noise_power_utils import (
 )
 from heatmap_utils import (
     calculate_signal_power_from_channel_using_ssk,
+    calculate_free_space_path_loss,
     calculate_mimo_channel_gain,
     line_intersects_building,
     is_point_inside_building
@@ -829,11 +833,9 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
     )
 
     if not reachable_ris and not has_multi_ris_chain:
-        # NO RIS PATH: Direct channel only
+        # NO RIS PATH: Vectorized batch simulation with direct channel only
+        # Skip if B has wrong shape (e.g., grid point coincides with RIS position in channel matrix)
         if B.shape != (globals['K'], globals['K']):
-            return empty_ber, empty_snr, point_label
-
-        if not has_direct_path:
             return empty_ber, empty_snr, point_label
 
         if globals['use_noise_floor']:
@@ -843,7 +845,10 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             noise_batch = create_batch_noise_from_snr(globals['K'], num_symbols, globals['snr_db'], power_from_T)
 
         effective_zero = np.zeros((globals['K'], globals['K']), dtype=complex)
-        ber_val = simulate_ssk_batch_direct(globals['K'], B, effective_zero, noise_batch, globals['Pt_dbm'])
+        if has_direct_path:
+            ber_val = simulate_ssk_batch_direct(globals['K'], B, effective_zero, noise_batch, globals['Pt_dbm'])
+        else:
+            ber_val = simulate_ssk_batch_reflection(globals['K'], effective_zero, noise_batch, globals['Pt_dbm'])
 
         signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
         noise_power = calculate_signal_power(noise_batch[0])
@@ -895,13 +900,37 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             power_ref = calculate_channel_power(B) if has_direct_path else calculate_channel_power(effective_batch_product[0])
             noise_batch = create_batch_noise_from_snr(globals['K'], num_symbols, globals['snr_db'], power_ref)
 
-        # Use centralized batch BER simulation
-        ber_product = simulate_ssk_batch_with_effective_channels(
-            globals['K'], B, effective_batch_product, noise_batch, globals['Pt_dbm'], has_direct_path
-        )
-        ber_active = simulate_ssk_batch_with_effective_channels(
-            globals['K'], B, effective_batch_active, noise_batch, globals['Pt_dbm'], has_direct_path
-        )
+        # Batch SSK simulation with per-symbol effective channels
+        n_bits = int(np.log2(globals['K']))
+        Pt_mw = 10 ** (globals['Pt_dbm'] / 10)
+        sqrt_Pt = np.sqrt(Pt_mw)
+
+        true_indices = np.random.randint(0, globals['K'], num_symbols)
+
+        def compute_ber_for_batch(effective_batch: ndarray) -> float:
+            if has_direct_path:
+                total_batch = B[None, :, :] + effective_batch
+            else:
+                total_batch = effective_batch
+
+            y_signals = sqrt_Pt * total_batch[np.arange(num_symbols), :, true_indices]
+            y_all = y_signals + noise_batch
+
+            if has_direct_path:
+                references = sqrt_Pt * B
+                diff = y_all[:, None, :] - references.T[None, :, :]
+                distances = np.sum(np.abs(diff) ** 2, axis=2)
+                detected_indices = np.argmin(distances, axis=1)
+            else:
+                energies = np.abs(y_all) ** 2
+                detected_indices = np.argmax(energies, axis=1)
+
+            bit_errors = np.bitwise_xor(true_indices, detected_indices)
+            error_counts = np.array([bin(x).count('1') for x in bit_errors])
+            return np.sum(error_counts) / (num_symbols * n_bits)
+
+        ber_product = compute_ber_for_batch(effective_batch_product)
+        ber_active = compute_ber_for_batch(effective_batch_active)
 
         noise_power = calculate_signal_power(noise_batch[0])
         signal_power_product = calculate_signal_power_from_channel_using_ssk(globals['K'], B + effective_batch_product[0], globals['Pt_dbm'])
@@ -915,8 +944,7 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
 
     # FALLBACK: Multi-RIS chains - use original loop
     errors: Dict[PathLoss, int] = {'product': 0, 'active': 0}
-    last_effective: Dict[PathLoss, ndarray] = {}
-    last_noise_power = 0.0
+    snr: Dict[str, float] = {'product': 0.0, 'active': 0.0, 'T': 0.0}
 
     for n in range(num_symbols):
         Ps, chain_to_last_P, norm_factors = ber_heatmap.get_new_RIS_configurations()
@@ -947,15 +975,7 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             else:
                 errors[path_loss] += simulate_ssk_transmission_reflection(globals['K'], effective_channel[path_loss], noise, globals['Pt_dbm'])
 
-        last_effective = effective_channel
-        last_noise_power = calculate_signal_power(noise)
-
     ber = {pl: errors[pl] / num_symbols for pl in path_loss_types}
-    snr: Dict[str, float] = {'product': 0.0, 'active': 0.0, 'T': 0.0}
-    if last_noise_power > 0:
-        for pl in path_loss_types:
-            sig_power = calculate_signal_power_from_channel_using_ssk(globals['K'], B + last_effective[pl], globals['Pt_dbm'])
-            snr[pl] = 10 * np.log10(sig_power / last_noise_power) if sig_power > 0 else 0.0
     return ber, snr, point_label
 
 
@@ -1004,7 +1024,7 @@ def ber_heatmap_reflection_simulation(
 
         if parallel_processing:
             n_processes = min(cpu_count(), max_cpu_count)
-            chunksize = 16
+            chunksize = max(1, len(points_list) // (n_processes * 4))
             print(f"Using {n_processes} CPU cores (chunksize={chunksize}).")
             with Pool(processes=n_processes) as pool:
                 results = list(tqdm(

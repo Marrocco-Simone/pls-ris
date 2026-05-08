@@ -159,21 +159,61 @@ def simulate_ssk_batch_direct(K: int, B: np.ndarray, effective_channel: np.ndarr
     return np.sum(error_counts) / (num_symbols * n_bits)
 
 
-def simulate_ssk_batch_with_effective_channels(
+def simulate_ssk_batch_reflection(K: int, effective_channel: np.ndarray, noise_batch: np.ndarray, Pt_dbm = 0.0) -> float:
+    """
+    Vectorized SSK simulation for reflection-only channel (no direct path).
+    Uses energy detection: argmax |y_k|^2
+
+    Args:
+        K: Number of antennas
+        effective_channel: RIS effective channel (K, K)
+        noise_batch: Noise matrix (num_symbols, K)
+        Pt_dbm: Transmit power in dBm
+
+    Returns:
+        BER (bit error rate)
+    """
+    num_symbols = noise_batch.shape[0]
+    n_bits = int(np.log2(K))
+    Pt_mw = 10 ** (Pt_dbm / 10)
+    sqrt_Pt = np.sqrt(Pt_mw)
+
+    # Generate all true antenna indices at once
+    true_indices = np.random.randint(0, K, num_symbols)
+
+    # Compute received signal: y = H[:, true_idx] * sqrt_Pt + noise
+    y_all = sqrt_Pt * effective_channel[:, true_indices].T + noise_batch  # (num_symbols, K)
+
+    # Energy detection: argmax |y_k|^2
+    energies = np.abs(y_all) ** 2  # (num_symbols, K)
+    detected_indices = np.argmax(energies, axis=1)  # (num_symbols,)
+
+    # Count bit errors
+    bit_errors = np.bitwise_xor(true_indices, detected_indices)
+    error_counts = np.array([bin(x).count('1') for x in bit_errors])
+
+    return np.sum(error_counts) / (num_symbols * n_bits)
+
+
+def simulate_ssk_batch_ris(
     K: int,
     B: np.ndarray,
-    effective_batch: np.ndarray,
+    F: np.ndarray,
+    H: np.ndarray,
+    p_batch: np.ndarray,
     noise_batch: np.ndarray,
     Pt_dbm: float = 0.0,
     has_direct_path: bool = True
 ) -> float:
     """
-    Vectorized SSK simulation with precomputed per-symbol effective channels.
+    Vectorized SSK simulation with per-symbol RIS configurations.
 
     Args:
         K: Number of antennas
         B: Direct channel (K, K), can be zeros if no direct path
-        effective_batch: Precomputed effective channels (num_symbols, K, K)
+        F: RIS-to-point channel (K, N)
+        H: T-to-RIS channel (N, K)
+        p_batch: Batch of reflection vectors (num_symbols, N)
         noise_batch: Noise matrix (num_symbols, K)
         Pt_dbm: Transmit power in dBm
         has_direct_path: Whether direct channel B is usable
@@ -186,6 +226,14 @@ def simulate_ssk_batch_with_effective_channels(
     Pt_mw = 10 ** (Pt_dbm / 10)
     sqrt_Pt = np.sqrt(Pt_mw)
 
+    # Compute effective channels for all symbols: F @ diag(p) @ H
+    # p_batch: (num_symbols, N), H: (N, K)
+    # diag(p) @ H = p[:, :, None] * H[None, :, :] -> (num_symbols, N, K)
+    PH_batch = p_batch[:, :, None] * H[None, :, :]  # (num_symbols, N, K)
+
+    # F @ PH: (K, N) @ (num_symbols, N, K) -> (num_symbols, K, K)
+    effective_batch = np.einsum('kn,snj->skj', F, PH_batch)  # (num_symbols, K, K)
+
     # Total channel = B + effective (for each symbol)
     if has_direct_path:
         total_batch = B[None, :, :] + effective_batch  # (num_symbols, K, K)
@@ -196,6 +244,7 @@ def simulate_ssk_batch_with_effective_channels(
     true_indices = np.random.randint(0, K, num_symbols)
 
     # Get transmitted column for each symbol: total_batch[s, :, true_idx[s]]
+    # Use advanced indexing
     y_signals = sqrt_Pt * total_batch[np.arange(num_symbols), :, true_indices]  # (num_symbols, K)
     y_all = y_signals + noise_batch
 
