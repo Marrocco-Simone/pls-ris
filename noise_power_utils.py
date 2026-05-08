@@ -115,6 +115,20 @@ def create_random_noise_vector_from_noise_floor(K: int, temp_kelvin = 290, f = 4
 
     return mu
 
+
+def create_batch_noise_from_noise_floor(K: int, num_samples: int, temp_kelvin = 290, f = 400) -> np.ndarray:
+    """Generate batch of noise vectors at once. Returns (num_samples, K) array."""
+    P_mw = calculate_noise_floor_in_mw(temp_kelvin, f)
+    noise = (np.random.randn(num_samples, K) + 1j * np.random.randn(num_samples, K)) / np.sqrt(2)
+    noise = noise / np.linalg.norm(noise, axis=1, keepdims=True)
+    return noise * np.sqrt(P_mw)
+
+
+def create_batch_noise_from_snr(K: int, num_samples: int, snr_db: int, path_gain = 1.0) -> np.ndarray:
+    """Generate batch of noise vectors from SNR. Returns (num_samples, K) array."""
+    sigma_sq = snr_db_to_sigma_sq(snr_db, path_gain)
+    return np.sqrt(sigma_sq / 2) * (np.random.randn(num_samples, K) + 1j * np.random.randn(num_samples, K))
+
 def main():
     # test noise floor
     Pn_dbm_1 = -80

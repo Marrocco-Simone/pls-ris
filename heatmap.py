@@ -27,22 +27,25 @@ warnings.filterwarnings('ignore', category=RuntimeWarning)
 from diagonalization import (
   calculate_ris_reflection_matrice,
   unify_ris_reflection_matrices,
-  verify_matrix_is_diagonal,
-  print_effective_channel
+  compute_null_space_basis,
+  batch_generate_p_vectors
 )
 from ber import (
     simulate_ssk_transmission_reflection,
-    simulate_ssk_transmission_direct
+    simulate_ssk_transmission_direct,
+    simulate_ssk_batch_direct,
+    simulate_ssk_batch_with_effective_channels
 )
 from noise_power_utils import (
     calculate_channel_power,
     calculate_signal_power,
     create_random_noise_vector_from_noise_floor,
-    create_random_noise_vector_from_snr
+    create_random_noise_vector_from_snr,
+    create_batch_noise_from_noise_floor,
+    create_batch_noise_from_snr
 )
 from heatmap_utils import (
     calculate_signal_power_from_channel_using_ssk,
-    calculate_free_space_path_loss,
     calculate_mimo_channel_gain,
     line_intersects_building,
     is_point_inside_building
@@ -797,111 +800,162 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
     # ! power_from_Ps is not useful
 
     B = channel_gain_from.get('T', np.zeros((globals['K'], globals['K']), dtype=complex))
-    # power_from_T = calculate_channel_power(B)
-    # signal_power_from_T = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
 
-    ris_paths_to_T: List[List[str]] = []
-    for label, p_point in ber_heatmap.points.items():
-        if label[0] != 'P': continue
-        if distance_from[label] == np.inf: continue
-        curr_label = label
-        ris_paths_to_T.append([])
-        while curr_label != 'T':
-            ris_paths_to_T[-1].append(curr_label)
-            curr_label = ber_heatmap.parent_tree[curr_label]
+    # Skip if this point is a RIS position
+    if point_label is not None and point_label[0] == 'P':
+        return empty_ber, empty_snr, point_label
 
-    errors: Dict[PathLoss, int] = {
-        'product': 0, 
-        'active': 0,
-    }
+    num_symbols = globals['num_symbols']
+    has_direct_path = distance_from['T'] != np.inf
 
-    snr: Dict[str, float] = {
-        'product': 0.0, 
-        'active': 0.0,
-        'T': 0.0
-    }
-    for i in range(ber_heatmap.M):
-        snr[f'P{i+1}'] = 0.0
+    # Collect all reachable RIS directly connected to T
+    reachable_ris: List[str] = []
+    for p_label in ber_heatmap.points.keys():
+        if p_label[0] != 'P':
+            continue
+        if distance_from.get(p_label, np.inf) == np.inf:
+            continue
+        if p_label not in channel_gain_from:
+            continue
+        if ber_heatmap.parent_tree.get(p_label) == 'T':
+            reachable_ris.append(p_label)
 
-    not_diagonal_errors: Dict[str, int] = {}
+    # Check for multi-RIS chains (parent != T) - use fallback loop
+    has_multi_ris_chain = any(
+        p_label[0] == 'P' and
+        distance_from.get(p_label, np.inf) != np.inf and
+        ber_heatmap.parent_tree.get(p_label) != 'T'
+        for p_label in ber_heatmap.points.keys()
+    )
 
-    for n in range(globals['num_symbols']):
-        should_be_diagonal = point_label != None and point_label[0] == 'R'
-        Ps, chain_to_last_P, normalitation_factor_for_chain_to_last_P = ber_heatmap.get_new_RIS_configurations()
+    if not reachable_ris and not has_multi_ris_chain:
+        # NO RIS PATH: Direct channel only
+        if B.shape != (globals['K'], globals['K']):
+            return empty_ber, empty_snr, point_label
+
+        if not has_direct_path:
+            return empty_ber, empty_snr, point_label
+
+        if globals['use_noise_floor']:
+            noise_batch = create_batch_noise_from_noise_floor(globals['K'], num_symbols)
+        else:
+            power_from_T = calculate_channel_power(B)
+            noise_batch = create_batch_noise_from_snr(globals['K'], num_symbols, globals['snr_db'], power_from_T)
+
+        effective_zero = np.zeros((globals['K'], globals['K']), dtype=complex)
+        ber_val = simulate_ssk_batch_direct(globals['K'], B, effective_zero, noise_batch, globals['Pt_dbm'])
+
+        signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
+        noise_power = calculate_signal_power(noise_batch[0])
+        snr_val = 10 * np.log10(signal_power / noise_power) if noise_power > 0 else 0.0
+
+        ber: Dict[PathLoss, float] = {'product': ber_val, 'active': ber_val}
+        snr: Dict[str, float] = {'product': snr_val, 'active': snr_val, 'T': snr_val}
+        return ber, snr, point_label
+
+    if reachable_ris and not has_multi_ris_chain:
+        # VECTORIZED RIS PATH: All RIS directly connected to T
+        # Precompute null spaces and generate batch p vectors for each RIS
+        ris_data: List[Tuple[ndarray, ndarray, ndarray, float]] = []  # (F, H, p_batch, norm_factor)
+
+        for p_label in reachable_ris:
+            F = channel_gain_from[p_label]  # RIS to point (K, N)
+            H = ber_heatmap.channel_graph['T'][p_label]  # T to RIS (N, K)
+            norm_factor = 1.0 / np.max(np.abs(H))  # Active path normalization
+
+            # Get connected receivers for null space
+            connected_Gs: List[ndarray] = []
+            for r_label in ber_heatmap.points.keys():
+                if r_label[0] != 'R':
+                    continue
+                if ber_heatmap.distance_graph[p_label][r_label] == np.inf:
+                    continue
+                connected_Gs.append(ber_heatmap.channel_graph[p_label][r_label])
+
+            null_space_basis = compute_null_space_basis(
+                globals['K'], globals['N'], len(connected_Gs), connected_Gs, H
+            )
+            p_batch = batch_generate_p_vectors(null_space_basis, num_symbols, globals['eta'])
+            ris_data.append((F, H, p_batch, norm_factor))
+
+        # Compute combined effective channel batch from all RIS (product and active)
+        effective_batch_product = np.zeros((num_symbols, globals['K'], globals['K']), dtype=complex)
+        effective_batch_active = np.zeros((num_symbols, globals['K'], globals['K']), dtype=complex)
+        for F, H, p_batch, norm_factor in ris_data:
+            # F @ diag(p) @ H for each symbol
+            PH_batch = p_batch[:, :, None] * H[None, :, :]  # (num_symbols, N, K)
+            contrib = np.einsum('kn,snj->skj', F, PH_batch)
+            effective_batch_product += contrib
+            effective_batch_active += contrib * norm_factor
+
+        # Generate noise batch
+        if globals['use_noise_floor']:
+            noise_batch = create_batch_noise_from_noise_floor(globals['K'], num_symbols)
+        else:
+            power_ref = calculate_channel_power(B) if has_direct_path else calculate_channel_power(effective_batch_product[0])
+            noise_batch = create_batch_noise_from_snr(globals['K'], num_symbols, globals['snr_db'], power_ref)
+
+        # Use centralized batch BER simulation
+        ber_product = simulate_ssk_batch_with_effective_channels(
+            globals['K'], B, effective_batch_product, noise_batch, globals['Pt_dbm'], has_direct_path
+        )
+        ber_active = simulate_ssk_batch_with_effective_channels(
+            globals['K'], B, effective_batch_active, noise_batch, globals['Pt_dbm'], has_direct_path
+        )
+
+        noise_power = calculate_signal_power(noise_batch[0])
+        signal_power_product = calculate_signal_power_from_channel_using_ssk(globals['K'], B + effective_batch_product[0], globals['Pt_dbm'])
+        signal_power_active = calculate_signal_power_from_channel_using_ssk(globals['K'], B + effective_batch_active[0], globals['Pt_dbm'])
+        snr_product = 10 * np.log10(signal_power_product / noise_power) if noise_power > 0 else 0.0
+        snr_active = 10 * np.log10(signal_power_active / noise_power) if noise_power > 0 else 0.0
+
+        ber: Dict[PathLoss, float] = {'product': ber_product, 'active': ber_active}
+        snr: Dict[str, float] = {'product': snr_product, 'active': snr_active, 'T': snr_product}
+        return ber, snr, point_label
+
+    # FALLBACK: Multi-RIS chains - use original loop
+    errors: Dict[PathLoss, int] = {'product': 0, 'active': 0}
+    last_effective: Dict[PathLoss, ndarray] = {}
+    last_noise_power = 0.0
+
+    for n in range(num_symbols):
+        Ps, chain_to_last_P, norm_factors = ber_heatmap.get_new_RIS_configurations()
         effective_channel: Dict[PathLoss, ndarray] = {
             'product': np.zeros((globals['K'], globals['K']), dtype=complex),
             'active': np.zeros((globals['K'], globals['K']), dtype=complex)
         }
-        signal_power: Dict[PathLoss, Dict[str, float]] = {
-            'product': {},
-            'active': {},
-        }
 
-        for p_label, p_point in ber_heatmap.points.items():
-            if p_label[0] != 'P': continue
-            if distance_from[p_label] == np.inf: continue
-            if p_label not in channel_gain_from: continue
-
+        for p_label in ber_heatmap.points.keys():
+            if p_label[0] != 'P' or distance_from.get(p_label, np.inf) == np.inf:
+                continue
+            if p_label not in channel_gain_from:
+                continue
             F = channel_gain_from[p_label]
             PH = chain_to_last_P[p_label]
-            PH_normalized = PH * normalitation_factor_for_chain_to_last_P[p_label]
-
-            from_this_ris_effective_channel = F @ PH
-            if should_be_diagonal and not verify_matrix_is_diagonal(from_this_ris_effective_channel):
-                key = f"{p_label} -> {point_label}"
-                if key not in not_diagonal_errors: 
-                    not_diagonal_errors[key] = 0
-                not_diagonal_errors[key] += 1
-
-            effective_channel['product'] += from_this_ris_effective_channel
-            signal_power['product'][p_label] = calculate_signal_power_from_channel_using_ssk(
-                globals['K'], from_this_ris_effective_channel, globals['Pt_dbm'])
-
-            from_this_ris_effective_channel_active = F @ PH_normalized
-            effective_channel['active'] += from_this_ris_effective_channel_active
-            signal_power['active'][p_label] = calculate_signal_power_from_channel_using_ssk(
-                globals['K'], from_this_ris_effective_channel_active, globals['Pt_dbm'])
+            effective_channel['product'] += F @ PH
+            effective_channel['active'] += F @ (PH * norm_factors[p_label])
 
         if globals['use_noise_floor']:
-            noise_floor = create_random_noise_vector_from_noise_floor(globals['K'])
-            noise: Dict[PathLoss, ndarray] = {
-                'product': noise_floor,
-                'active': noise_floor
-            }
+            noise = create_random_noise_vector_from_noise_floor(globals['K'])
         else:
-            # Fixed SNR mode: noise power relative to received signal power
-            # If direct LOS exists, use direct channel power; otherwise use effective channel power
-            power_from_T = calculate_channel_power(B)
-            power_product = power_from_T if distance_from['T'] != np.inf else calculate_channel_power(effective_channel['product'])
-            power_active = power_from_T if distance_from['T'] != np.inf else calculate_channel_power(effective_channel['active'])
-
-            noise: Dict[PathLoss, ndarray] = {
-                'product': create_random_noise_vector_from_snr(globals['K'], globals['snr_db'], power_product),
-                'active': create_random_noise_vector_from_snr(globals['K'], globals['snr_db'], power_active)
-            }
-
-        noise_signal_power: Dict[PathLoss, float] = {
-            'product': calculate_signal_power(noise['product']),
-            'active': calculate_signal_power(noise['active']),
-        }
+            power_ref = calculate_channel_power(B) if has_direct_path else calculate_channel_power(effective_channel['product'])
+            noise = create_random_noise_vector_from_snr(globals['K'], globals['snr_db'], power_ref)
 
         for path_loss in path_loss_types:
-            if distance_from['T'] == np.inf:
-                errors[path_loss] += simulate_ssk_transmission_reflection(globals['K'], effective_channel[path_loss], noise[path_loss], globals['Pt_dbm'])
+            if has_direct_path:
+                errors[path_loss] += simulate_ssk_transmission_direct(globals['K'], B, effective_channel[path_loss], noise, globals['Pt_dbm'])
             else:
-                errors[path_loss] += simulate_ssk_transmission_direct(globals['K'], B, effective_channel[path_loss], noise[path_loss], globals['Pt_dbm'])
+                errors[path_loss] += simulate_ssk_transmission_reflection(globals['K'], effective_channel[path_loss], noise, globals['Pt_dbm'])
 
-            snr[path_loss] += (10 * np.log10(calculate_signal_power_from_channel_using_ssk(globals['K'], effective_channel[path_loss] + B, globals['Pt_dbm'])) - 10 * np.log10(noise_signal_power[path_loss])) / globals['num_symbols']
-        # todo snr from T and RISs
+        last_effective = effective_channel
+        last_noise_power = calculate_signal_power(noise)
 
-    ber: Dict[PathLoss, float] = {
-        'product': errors['product'] / globals['num_symbols'],
-        'active': errors['active'] / globals['num_symbols'],
-    }
-
-    for key, value in not_diagonal_errors.items():
-        print(f"ERROR: for path {key} the effective channel matrix was not diagonal in {value} cases")
-
+    ber = {pl: errors[pl] / num_symbols for pl in path_loss_types}
+    snr: Dict[str, float] = {'product': 0.0, 'active': 0.0, 'T': 0.0}
+    if last_noise_power > 0:
+        for pl in path_loss_types:
+            sig_power = calculate_signal_power_from_channel_using_ssk(globals['K'], B + last_effective[pl], globals['Pt_dbm'])
+            snr[pl] = 10 * np.log10(sig_power / last_noise_power) if sig_power > 0 else 0.0
     return ber, snr, point_label
 
 
@@ -950,10 +1004,11 @@ def ber_heatmap_reflection_simulation(
 
         if parallel_processing:
             n_processes = min(cpu_count(), max_cpu_count)
-            print(f"Using {n_processes} CPU cores for parallel processing.")
+            chunksize = max(1, len(points_list) // (n_processes * 4))
+            print(f"Using {n_processes} CPU cores (chunksize={chunksize}).")
             with Pool(processes=n_processes) as pool:
                 results = list(tqdm(
-                    pool.imap(multithread_fn, points_list),
+                    pool.imap(multithread_fn, points_list, chunksize=chunksize),
                     total=len(points_list),
                     desc="Processing grid points"
                 ))

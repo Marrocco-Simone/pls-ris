@@ -103,12 +103,118 @@ def simulate_ssk_transmission_direct(K: int, B: np.ndarray, effective_channel: n
     def calculate_detected_id(x: np.ndarray, noise: np.ndarray):
         Pt_mw = 10**(Pt_dbm/10)
         sqrt_Pt = np.sqrt(Pt_mw)
-        
+
         y = (B + effective_channel) @ x + noise
         distances = np.array([np.linalg.norm(y - sqrt_Pt * B[:, i]) for i in range(K)])
         return np.argmin(distances)
 
     return simulate_ssk_transmission(K, noise, calculate_detected_id, Pt_dbm)
+
+
+def simulate_ssk_batch_direct(K: int, B: np.ndarray, effective_channel: np.ndarray, noise_batch: np.ndarray, Pt_dbm = 0.0) -> float:
+    """
+    Vectorized SSK simulation for direct channel. Processes all symbols at once.
+
+    Args:
+        K: Number of antennas
+        B: Direct channel matrix (K, K)
+        effective_channel: RIS effective channel (K, K), can be zeros
+        noise_batch: Noise matrix (num_symbols, K)
+        Pt_dbm: Transmit power in dBm
+
+    Returns:
+        BER (bit error rate)
+    """
+    num_symbols = noise_batch.shape[0]
+    n_bits = int(np.log2(K))
+    Pt_mw = 10 ** (Pt_dbm / 10)
+    sqrt_Pt = np.sqrt(Pt_mw)
+
+    H_total = B + effective_channel
+
+    # Generate all true antenna indices at once
+    true_indices = np.random.randint(0, K, num_symbols)
+
+    # Compute received signal for all symbols: y = H[:, true_idx] * sqrt_Pt + noise
+    # H_total[:, true_indices] gives (K, num_symbols), transpose to (num_symbols, K)
+    y_all = sqrt_Pt * H_total[:, true_indices].T + noise_batch  # (num_symbols, K)
+
+    # Reference signals for detection: sqrt_Pt * B[:, k] for each k
+    # B is (K, K), we want (K, K) where each column is a reference
+    references = sqrt_Pt * B  # (K, K)
+
+    # Compute distances: ||y - ref_k||^2 for all symbols and all k
+    # y_all: (num_symbols, K), references: (K, K)
+    # Expand: y_all[:, None, :] - references.T[None, :, :] -> (num_symbols, K, K)
+    diff = y_all[:, None, :] - references.T[None, :, :]  # (num_symbols, K, K)
+    distances = np.sum(np.abs(diff) ** 2, axis=2)  # (num_symbols, K)
+
+    # Detect: argmin over K
+    detected_indices = np.argmin(distances, axis=1)  # (num_symbols,)
+
+    # Count bit errors using XOR
+    bit_errors = np.bitwise_xor(true_indices, detected_indices)
+    error_counts = np.array([bin(x).count('1') for x in bit_errors])
+
+    return np.sum(error_counts) / (num_symbols * n_bits)
+
+
+def simulate_ssk_batch_with_effective_channels(
+    K: int,
+    B: np.ndarray,
+    effective_batch: np.ndarray,
+    noise_batch: np.ndarray,
+    Pt_dbm: float = 0.0,
+    has_direct_path: bool = True
+) -> float:
+    """
+    Vectorized SSK simulation with precomputed per-symbol effective channels.
+
+    Args:
+        K: Number of antennas
+        B: Direct channel (K, K), can be zeros if no direct path
+        effective_batch: Precomputed effective channels (num_symbols, K, K)
+        noise_batch: Noise matrix (num_symbols, K)
+        Pt_dbm: Transmit power in dBm
+        has_direct_path: Whether direct channel B is usable
+
+    Returns:
+        BER (bit error rate)
+    """
+    num_symbols = noise_batch.shape[0]
+    n_bits = int(np.log2(K))
+    Pt_mw = 10 ** (Pt_dbm / 10)
+    sqrt_Pt = np.sqrt(Pt_mw)
+
+    # Total channel = B + effective (for each symbol)
+    if has_direct_path:
+        total_batch = B[None, :, :] + effective_batch  # (num_symbols, K, K)
+    else:
+        total_batch = effective_batch
+
+    # Generate all true antenna indices
+    true_indices = np.random.randint(0, K, num_symbols)
+
+    # Get transmitted column for each symbol: total_batch[s, :, true_idx[s]]
+    y_signals = sqrt_Pt * total_batch[np.arange(num_symbols), :, true_indices]  # (num_symbols, K)
+    y_all = y_signals + noise_batch
+
+    if has_direct_path:
+        # Minimum distance detection using B as reference
+        references = sqrt_Pt * B  # (K, K)
+        diff = y_all[:, None, :] - references.T[None, :, :]  # (num_symbols, K, K)
+        distances = np.sum(np.abs(diff) ** 2, axis=2)  # (num_symbols, K)
+        detected_indices = np.argmin(distances, axis=1)
+    else:
+        # Energy detection
+        energies = np.abs(y_all) ** 2
+        detected_indices = np.argmax(energies, axis=1)
+
+    # Count bit errors
+    bit_errors = np.bitwise_xor(true_indices, detected_indices)
+    error_counts = np.array([bin(x).count('1') for x in bit_errors])
+
+    return np.sum(error_counts) / (num_symbols * n_bits)
 
 def calculate_single_ber_simulation(snr_db, K, N, J, M, eta=0.9):
     # Ensure seed is within valid range [0, 2^32 - 1]

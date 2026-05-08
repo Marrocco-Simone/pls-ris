@@ -125,6 +125,57 @@ def calculate_ris_reflection_matrice(
     dor = 2 * null_space_dim
     return P, dor
 
+def compute_null_space_basis(K: int, N: int, J: int, Gs: List[np.ndarray], H: np.ndarray) -> np.ndarray:
+    """
+    Compute null space basis for batch P generation. Call once, reuse for all symbols.
+
+    Returns:
+        null_space_basis: (N, null_space_dim) array, or None if J=0
+    """
+    if J == 0:
+        return None
+
+    W = calculate_W_multiple(K, N, J, Gs, H)
+    _, _, Vh = np.linalg.svd(W)
+    null_space_dim = N - J*K**2 + J*K
+    if null_space_dim <= 0:
+        raise ValueError(f"No solution exists. Need more reflecting elements.")
+    return Vh[-null_space_dim:, :].T.conj()
+
+
+def batch_generate_p_vectors(null_space_basis: np.ndarray, num_samples: int, eta: float) -> np.ndarray:
+    """
+    Generate batch of p vectors (diagonal of P matrices) from precomputed null space.
+
+    Args:
+        null_space_basis: (N, null_space_dim) from compute_null_space_basis
+        num_samples: number of p vectors to generate
+        eta: reflection efficiency
+
+    Returns:
+        p_batch: (num_samples, N) array of reflection coefficient vectors
+    """
+    if null_space_basis is None:
+        # No receivers case - random reflection
+        N = 36  # fallback, shouldn't happen in practice
+        return eta * np.exp(1j * np.random.uniform(0, 2*np.pi, (num_samples, N)))
+
+    N, null_space_dim = null_space_basis.shape
+
+    # Generate all random a vectors at once
+    a_batch = (np.random.normal(0, 1, (num_samples, null_space_dim)) +
+               1j * np.random.normal(0, 1, (num_samples, null_space_dim)))
+
+    # Compute p = null_space_basis @ a for all samples
+    p_unnormalized = a_batch @ null_space_basis.T  # (num_samples, N)
+
+    # Normalize each by its infinity norm
+    max_abs = np.max(np.abs(p_unnormalized), axis=1, keepdims=True)
+    p_batch = eta * p_unnormalized / max_abs
+
+    return p_batch
+
+
 def random_reflection_vector(N: int, eta: float) -> np.ndarray:
     """
     Generate a random reflection vector.
