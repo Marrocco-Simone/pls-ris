@@ -21,7 +21,7 @@ from sionna.rt import load_scene, PlanarArray, Transmitter, Receiver, Camera, Pa
 import time
 import gc
 import drjit as dr # pyright: ignore[reportMissingImports]
-from typing import Tuple, Dict, List, TypedDict
+from typing import Tuple, Dict, List, TypedDict, Optional
 from tqdm import tqdm
 from heatmap_situations import situations, Situation, Point, Building, ChannelMatrix
 from heatmap_utils import line_intersects_building, is_point_inside_building
@@ -57,7 +57,7 @@ class SionnaGlobals(TypedDict):
 sionna_globals: SionnaGlobals = {
     'K': 4,
     'N': 36,
-    'max_depth': 3,
+    'max_depth': 10,
     'los': True,
     'specular_reflection': True,
     'diffuse_reflection': False,
@@ -93,8 +93,26 @@ def parse_args() -> argparse.Namespace:
     parser.set_defaults(refraction=None)
     parser.add_argument('--seed', type=int, help='Random seed for path solver')
     parser.add_argument('--gpu', action='store_true', help='Enable GPU acceleration (default: CPU)')
+    parser.add_argument('--subsquare', type=str, default=None,
+                        help='Limit computation to subsquare: x,y,width,height in real coordinates (e.g., 4,4,8,8)')
 
     return parser.parse_args()
+
+
+def parse_subsquare(subsquare_str: Optional[str]) -> Optional[Tuple[float, float, float, float]]:
+    if subsquare_str is None:
+        return None
+    parts = subsquare_str.split(',')
+    if len(parts) != 4:
+        raise ValueError("subsquare must be x,y,width,height (e.g., 4,4,8,8)")
+    return (float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]))
+
+
+def is_point_in_subsquare(point: Point, subsquare: Optional[Tuple[float, float, float, float]]) -> bool:
+    if subsquare is None:
+        return True
+    x, y, width, height = subsquare
+    return x <= point['x'] < x + width and y <= point['y'] < y + height
 
 
 def update_globals_from_args(args: argparse.Namespace) -> None:
@@ -220,7 +238,7 @@ def load_checkpoint(checkpoint_path: str) -> Tuple[ChannelMatrix | None, set]:
 CHECKPOINT_INTERVAL = 500  # Save every N grid points
 
 
-def compute_channels_for_scenario(situation: Situation, output_dir: str) -> ChannelMatrix | None:
+def compute_channels_for_scenario(situation: Situation, output_dir: str, subsquare: Optional[Tuple[float, float, float, float]] = None) -> ChannelMatrix | None:
     """Compute all channel matrices for a single scenario."""
     global sionna_globals
     K = sionna_globals['K']
@@ -349,6 +367,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str) -> Chan
         'total_succeeded': 0,
         'total_failed': 0,
         'total_blocked': 0,
+        'total_outside_subsquare': 0,
         'by_source': {},
         'channel_powers': [],
         'error_types': {},
@@ -363,6 +382,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str) -> Chan
             'succeeded': 0,
             'failed': 0,
             'blocked': 0,
+            'outside_subsquare': 0,
             'powers': [],
             'error_types': {}
         }
@@ -396,6 +416,11 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str) -> Chan
             if line_intersects_building(buildings, source_point, point):
                 channel_stats['total_blocked'] += 1
                 channel_stats['by_source'][source_name]['blocked'] += 1
+                continue
+
+            if not is_point_in_subsquare(point, subsquare):
+                channel_stats['total_outside_subsquare'] += 1
+                channel_stats['by_source'][source_name]['outside_subsquare'] += 1
                 continue
 
             try:
@@ -471,6 +496,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str) -> Chan
     print(f"\nOverall Statistics:")
     print(f"  Total attempted: {channel_stats['total_attempted']}")
     print(f"  Total blocked by buildings: {channel_stats['total_blocked']}")
+    print(f"  Total outside subsquare (zeroed): {channel_stats['total_outside_subsquare']}")
     print(f"  Total succeeded: {channel_stats['total_succeeded']}")
     print(f"  Total failed: {channel_stats['total_failed']}")
     print(f"  Success rate: {100*channel_stats['total_succeeded']/max(1, channel_stats['total_attempted']):.1f}%")
@@ -480,6 +506,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str) -> Chan
         print(f"  {source_name}:")
         print(f"    Attempted: {stats['attempted']}")
         print(f"    Blocked: {stats['blocked']}")
+        print(f"    Outside subsquare: {stats['outside_subsquare']}")
         print(f"    Succeeded: {stats['succeeded']}")
         print(f"    Failed: {stats['failed']}")
         if stats['succeeded'] > 0:
@@ -574,7 +601,10 @@ def main():
     # Parse CLI arguments and update sionna_globals BEFORE any usage
     args = parse_args()
     update_globals_from_args(args)
-    
+
+    # Parse subsquare parameter
+    subsquare = parse_subsquare(args.subsquare)
+
     # Compute output directory with parameters in name
     output_dir = (
         f"heatmap/channel_matrices_K{sionna_globals['K']}_N{sionna_globals['N']}"
@@ -594,6 +624,7 @@ def main():
     print(f"  diffuse_reflection: {sionna_globals['diffuse_reflection']}")
     print(f"  refraction: {sionna_globals['refraction']}")
     print(f"  seed: {sionna_globals['seed']}")
+    print(f"  subsquare: {subsquare if subsquare else 'None (full map)'}")
     print(f"  Output directory: {output_dir}")
     print(f"  File pattern: sionna_channels_<situation>_K{sionna_globals['K']}_N{sionna_globals['N']}_...npz")
     print("="*60)
@@ -616,7 +647,7 @@ def main():
             processed_scenarios.append(simulation_name)
             continue
 
-        channel_matrix = compute_channels_for_scenario(situation, output_dir)
+        channel_matrix = compute_channels_for_scenario(situation, output_dir, subsquare)
         if channel_matrix is not None:
             print(f"\n{'='*60}")
             print(f"Saving results for {simulation_name}...")
