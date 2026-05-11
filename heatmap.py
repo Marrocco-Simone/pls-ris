@@ -793,12 +793,15 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
                 distance_from[label] = calculate_distance(point, heatmap_point)
             if label[0] == 'R': 
                 continue
-            if distance_from[label] == np.inf: 
+            if distance_from[label] == np.inf:
                 continue
             channel = ber_heatmap.channel_matrix.get(heatmap_point, point)
             if channel is None:
                 continue
             channel_gain_from[label] = channel
+
+    if not channel_gain_from:
+        return empty_ber, empty_snr, point_label
 
     # ! mean_power is used only to set the BER as np.nan
     # ! power_from_Ps is not useful

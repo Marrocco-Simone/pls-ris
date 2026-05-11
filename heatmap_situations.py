@@ -116,8 +116,8 @@ situations: List[Situation] = [
     },
     {
         "simulation_name": "RISs in series, only final",
-        "calculate": False,
-        "force_recompute": False,
+        "calculate": True,
+        "force_recompute": True,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
@@ -137,8 +137,8 @@ situations: List[Situation] = [
     },
     {
         "simulation_name": "RISs in series",
-        "calculate": False,
-        "force_recompute": False,
+        "calculate": True,
+        "force_recompute": True,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
@@ -165,8 +165,8 @@ situations: List[Situation] = [
     },
     {
         "simulation_name": "RISs in parallel",
-        "calculate": False,
-        "force_recompute": False,
+        "calculate": True,
+        "force_recompute": True,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
