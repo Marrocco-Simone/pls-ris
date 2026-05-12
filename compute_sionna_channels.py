@@ -99,16 +99,20 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def parse_subsquare(subsquare_str: Optional[str]) -> Optional[Tuple[float, float, float, float]]:
+Subsquare = Tuple[float, float, float, float]
+
+
+def parse_subsquare(subsquare_str: Optional[str]) -> Optional[Subsquare]:
     if subsquare_str is None:
         return None
     parts = subsquare_str.split(',')
     if len(parts) != 4:
         raise ValueError("subsquare must be x,y,width,height (e.g., 4,4,8,8)")
-    return (float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]))
+    x, y, width, height = (float(p) for p in parts)
+    return (x, y, width, height)
 
 
-def is_point_in_subsquare(point: Point, subsquare: Optional[Tuple[float, float, float, float]]) -> bool:
+def is_point_in_subsquare(point: Point, subsquare: Optional[Subsquare]) -> bool:
     if subsquare is None:
         return True
     x, y, width, height = subsquare
@@ -238,7 +242,7 @@ def load_checkpoint(checkpoint_path: str) -> Tuple[ChannelMatrix | None, set]:
 CHECKPOINT_INTERVAL = 500  # Save every N grid points
 
 
-def compute_channels_for_scenario(situation: Situation, output_dir: str, subsquare: Optional[Tuple[float, float, float, float]] = None) -> ChannelMatrix | None:
+def compute_channels_for_scenario(situation: Situation, output_dir: str, subsquare: Optional[Subsquare] = None) -> ChannelMatrix | None:
     """Compute all channel matrices for a single scenario."""
     global sionna_globals
     K = sionna_globals['K']
@@ -335,28 +339,34 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                           int(receiver['y'] / situation['resolution']), 
                           receiver))
     
-    # Then add all grid points
+    # Then add all grid points (special points always included, regardless of subsquare)
+    special_coords = {(p['x'], p['y']) for p in ris_points + receivers}
+    skipped_inside_building = 0
+    skipped_outside_subsquare = 0
     for y in range(grid_height):
         for x in range(grid_width):
             point: Point = {
                 'x': x * situation['resolution'],
                 'y': y * situation['resolution']
             }
-            if not is_point_inside_building(point, buildings):
-                # Skip if this point is already a RIS or receiver
-                is_special_point = any(
-                    point['x'] == p['x'] and point['y'] == p['y'] 
-                    for p in ris_points + receivers
-                )
-                if not is_special_point:
-                    grid_points.append((x, y, point))
+            if is_point_inside_building(point, buildings):
+                skipped_inside_building += 1
+                continue
+            if (point['x'], point['y']) in special_coords:
+                continue
+            if not is_point_in_subsquare(point, subsquare):
+                skipped_outside_subsquare += 1
+                continue
+            grid_points.append((x, y, point))
 
     source_actors: List[Actor] = [actor_T] + actors_P
     source_points: List[Point] = [transmitter] + ris_points
 
     remaining_points = len(grid_points) - len(processed_indices)
     print(f"Processing {len(source_actors)} sources × {len(grid_points)} grid points = {len(source_actors) * len(grid_points)} channels")
-    print(f"(Skipped {grid_width * grid_height - len(grid_points)} points inside buildings)")
+    print(f"(Skipped {skipped_inside_building} points inside buildings)")
+    if subsquare is not None:
+        print(f"(Skipped {skipped_outside_subsquare} points outside subsquare {subsquare})")
     if processed_indices:
         print(f"(Resuming: {len(processed_indices)} already processed, {remaining_points} remaining)")
     print(f"Sources: {[sa.name for sa in source_actors]}")
@@ -367,7 +377,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
         'total_succeeded': 0,
         'total_failed': 0,
         'total_blocked': 0,
-        'total_outside_subsquare': 0,
         'by_source': {},
         'channel_powers': [],
         'error_types': {},
@@ -382,7 +391,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
             'succeeded': 0,
             'failed': 0,
             'blocked': 0,
-            'outside_subsquare': 0,
             'powers': [],
             'error_types': {}
         }
@@ -416,11 +424,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
             if line_intersects_building(buildings, source_point, point):
                 channel_stats['total_blocked'] += 1
                 channel_stats['by_source'][source_name]['blocked'] += 1
-                continue
-
-            if not is_point_in_subsquare(point, subsquare):
-                channel_stats['total_outside_subsquare'] += 1
-                channel_stats['by_source'][source_name]['outside_subsquare'] += 1
                 continue
 
             try:
@@ -496,7 +499,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     print(f"\nOverall Statistics:")
     print(f"  Total attempted: {channel_stats['total_attempted']}")
     print(f"  Total blocked by buildings: {channel_stats['total_blocked']}")
-    print(f"  Total outside subsquare (zeroed): {channel_stats['total_outside_subsquare']}")
     print(f"  Total succeeded: {channel_stats['total_succeeded']}")
     print(f"  Total failed: {channel_stats['total_failed']}")
     print(f"  Success rate: {100*channel_stats['total_succeeded']/max(1, channel_stats['total_attempted']):.1f}%")
@@ -506,7 +508,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
         print(f"  {source_name}:")
         print(f"    Attempted: {stats['attempted']}")
         print(f"    Blocked: {stats['blocked']}")
-        print(f"    Outside subsquare: {stats['outside_subsquare']}")
         print(f"    Succeeded: {stats['succeeded']}")
         print(f"    Failed: {stats['failed']}")
         if stats['succeeded'] > 0:
