@@ -183,6 +183,7 @@ def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
                     channel_matrix.metadata['N'] == globals['N'] and
                     channel_matrix.metadata['resolution'] == situation['resolution']):
                     print(f"✓ Loaded Sionna channels for '{simulation_name}'")
+                    _fill_missing_special_channels(channel_matrix, situation)
                     return channel_matrix
                 else:
                     print(f"⚠ Metadata mismatch for '{simulation_name}', generating random channels")
@@ -199,6 +200,45 @@ def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     channel_matrix = _create_random_channel_matrix(situation)
     print(f"✓ Created random channel matrix")
     return channel_matrix
+
+def _fill_missing_special_channels(channel_matrix: ChannelMatrix, situation: Situation) -> None:
+    """Fill in any missing T↔P, P↔P, P↔R, T↔R channels with random generation.
+
+    A loaded Sionna .npz may be missing channels for special points (e.g. when
+    it was computed with a --subsquare that excluded a receiver). Diagonalization
+    requires every line-of-sight pair among {T, RIS_i, R_j} to be present, so
+    we fall back to a stochastic channel for any missing pair.
+    """
+    K = globals['K']
+    N = globals['N']
+    transmitter = situation['transmitter']
+    ris_points = situation['ris_points']
+    receivers = situation['receivers']
+    buildings = situation['buildings']
+
+    labeled = [('T', transmitter, K)]
+    for i, p in enumerate(ris_points):
+        labeled.append((f'P{i+1}', p, N))
+    for i, r in enumerate(receivers):
+        labeled.append((f'R{i+1}', r, K))
+
+    filled = 0
+    for src_label, src_point, dim_src in labeled:
+        for dst_label, dst_point, dim_dst in labeled:
+            if src_label == dst_label:
+                continue
+            if line_intersects_building(buildings, src_point, dst_point):
+                continue
+            if channel_matrix.has_channel(src_point, dst_point):
+                continue
+            distance = calculate_distance(src_point, dst_point)
+            channel = calculate_mimo_channel_gain(distance, dim_src, dim_dst)
+            channel_matrix.set(src_point, dst_point, channel)
+            filled += 1
+            print(f"  ⚠ Missing channel {src_label}→{dst_label} filled with random gain")
+    if filled:
+        print(f"✓ Filled {filled} missing special-point channel(s) with random generation")
+
 
 def _create_random_channel_matrix(situation: Situation) -> ChannelMatrix:
     """Create a ChannelMatrix with randomly generated channels for all connections."""
