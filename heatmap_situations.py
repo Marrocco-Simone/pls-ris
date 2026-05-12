@@ -97,7 +97,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "Single Reflection",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
@@ -193,7 +193,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "Single Reflection - More Resolution",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.05,
@@ -213,7 +213,7 @@ situations: List[Situation] = [
         {
         "simulation_name": "Single Reflection - More Resolution No RIS",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.05,
