@@ -1,7 +1,6 @@
 import sionna.rt
 import matplotlib.pyplot as plt
 import numpy as np
-import tensorflow as tf
 no_preview = True
 
 from sionna.rt import load_scene, PlanarArray, Transmitter, Receiver, Camera,\
@@ -61,11 +60,11 @@ print("Shape of a: ", a.shape) # type: ignore
 print("Shape of tau: ", tau.shape)
 
 # Per ottenere la matrice di canale H sommiamo i guadagni dei percorsi sulla penultima dimensione (num_paths)
-h = tf.reduce_sum(a, axis=-2)
+h = np.sum(a, axis=-2)
 
 # Riduco le dimensioni per una singola coppia Tx/Rx
-h = tf.squeeze(h)
+h = np.squeeze(h)
 
 print(f"\nMatrice di Canale H ottenuta (forma: [num_rx_ant, num_tx_ant]):")
-print(h.numpy())
+print(h)
 print(f"Forma di H: {h.shape}")

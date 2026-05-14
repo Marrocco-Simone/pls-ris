@@ -1,3 +1,0 @@
--r requirements.txt
-tensorflow[and-cuda]>=2.13.0
-drjit

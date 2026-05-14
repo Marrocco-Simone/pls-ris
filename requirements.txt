@@ -5,7 +5,9 @@ PyQt6>=6.0.0
 tqdm>=4.60.0
 multiprocess>=0.70.0
 
-# Sionna and TensorFlow
-tensorflow>=2.14,!=2.16,!=2.17
-sionna>=1.2.0
+# Sionna 2.x is PyTorch-based; torch is a transitive dep but pinned explicitly for clarity.
+# For CUDA, install torch from https://pytorch.org/get-started/locally/ first.
+torch>=2.9
+sionna>=2.0.1
 ipykernel>=7.1.0
+drjit

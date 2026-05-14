@@ -1,7 +1,6 @@
 import argparse
 import os
 
-# Parse --gpu flag BEFORE importing TensorFlow (CUDA_VISIBLE_DEVICES must be set first)
 def _parse_gpu_flag() -> bool:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--gpu', action='store_true')
@@ -10,13 +9,7 @@ def _parse_gpu_flag() -> bool:
 
 _USE_GPU = _parse_gpu_flag()
 
-if not _USE_GPU:
-    os.environ['CUDA_VISIBLE_DEVICES'] = '-1'
-
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-
 import numpy as np
-import tensorflow as tf # pyright: ignore[reportMissingImports]
 from sionna.rt import load_scene, PlanarArray, Transmitter, Receiver, Camera, PathSolver, mi # pyright: ignore[reportMissingImports]
 import time
 import gc
@@ -28,16 +21,20 @@ from heatmap_utils import line_intersects_building, is_point_inside_building
 from multiprocess import Pool, cpu_count # pyright: ignore[reportAttributeAccessIssue]
 from sionna_utils import Actor, create_tx_actor, create_ris_actor, create_rx_actor, calculate_orientation
 
-if not _USE_GPU:
-    tf.config.set_visible_devices([], 'GPU')
+if _USE_GPU:
+    try:
+        dr.set_backend('cuda')
+        print("Dr.Jit backend set to CUDA")
+    except Exception as e:
+        print(f"Could not set Dr.Jit backend to CUDA ({e}); falling back to CPU")
+        dr.set_backend('cpu')
+else:
     try:
         dr.set_backend('cpu')
         print("Dr.Jit backend set to CPU")
     except Exception:
         print("Could not set Dr.Jit backend to CPU, continuing...")
     print("CPU mode enabled (use --gpu for GPU acceleration)")
-else:
-    print("GPU mode enabled")
 
 
 dr.set_expand_threshold(1024 * 1024 * 1024)
@@ -185,20 +182,18 @@ def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor) -> np.ndarray:
     )
 
     a, tau = paths.cir(normalize_delays=True, out_type="numpy")
-    h = tf.reduce_sum(a, axis=-2)
-    h = tf.squeeze(h)
-    h_numpy = h.numpy()
+    h = np.sum(a, axis=-2)
+    h_numpy = np.squeeze(h)
     # Ensure 2D output (rx_ant, tx_ant) - squeeze may not remove all dims if batch>1
     if h_numpy.ndim > 2:
         print(f"Warning: Expected channel matrix to be 2D, but got shape {h_numpy.shape}. Attempting to reshape.")
-        h_numpy = h_numpy.reshape(h_numpy.shape[-2], h_numpy.shape[-1]) 
+        h_numpy = h_numpy.reshape(h_numpy.shape[-2], h_numpy.shape[-1])
 
     scene.remove(tx.name)
     scene.remove(rx.name)
 
     del paths, a, tau, h, tx_obj, rx_obj, p_solver
     dr.sync_thread()
-    tf.keras.backend.clear_session()
     dr.flush_malloc_cache()
     gc.collect()
 
