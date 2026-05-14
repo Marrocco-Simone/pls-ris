@@ -1,6 +1,6 @@
 numpy>=1.26.0,<2.0
 scipy>=1.14.1
-matplotlib>=3.10
+matplotlib>=3.10.8
 PyQt6>=6.0.0
 tqdm>=4.60.0
 multiprocess>=0.70.0
