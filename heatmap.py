@@ -202,12 +202,10 @@ def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     return channel_matrix
 
 def _fill_missing_special_channels(channel_matrix: ChannelMatrix, situation: Situation) -> None:
-    """Fill in any missing T↔P, P↔P, P↔R, T↔R channels with random generation.
+    """Fill missing T→P, T→R, P→P, P→R channels with random generation.
 
-    A loaded Sionna .npz may be missing channels for special points (e.g. when
-    it was computed with a --subsquare that excluded a receiver). Diagonalization
-    requires every line-of-sight pair among {T, RIS_i, R_j} to be present, so
-    we fall back to a stochastic channel for any missing pair.
+    Receivers are never signal sources in this system (DFS in HeatmapGenerator
+    stops at R*), so R→* pairs are intentionally skipped.
     """
     K = globals['K']
     N = globals['N']
@@ -224,6 +222,8 @@ def _fill_missing_special_channels(channel_matrix: ChannelMatrix, situation: Sit
 
     filled = 0
     for src_label, src_point, dim_src in labeled:
+        if src_label[0] == 'R':
+            continue
         for dst_label, dst_point, dim_dst in labeled:
             if src_label == dst_label:
                 continue
