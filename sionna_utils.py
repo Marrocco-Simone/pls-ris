@@ -13,30 +13,30 @@ class Actor:
         self.cols = cols
 
 def calculate_orientation(from_point: Point, to_point: Point) -> Tuple[float, float, float]:
-    """Calculate orientation (roll, yaw, pitch) from one point toward another."""
+    """Yaw (α, radians) from one point toward another; ZYX intrinsic Euler (α,β,γ)."""
     vec = (to_point['x'] - from_point['x'], to_point['y'] - from_point['y'])
-    angle = float(np.degrees(np.arctan2(vec[1], vec[0])))
-    return (0.0, angle, 0.0)
+    yaw = float(np.arctan2(vec[1], vec[0]))
+    return (yaw, 0.0, 0.0)
 
 def calculate_ris_orientation(ris_point: Point, incident_point: Point,
                               reflected_points: List[Point]) -> Tuple[float, float, float]:
-    """Calculate RIS orientation to reflect from incident to reflected points."""
+    """RIS yaw (α, radians) so its normal bisects incident and reflected directions."""
     vec_incident = (incident_point['x'] - ris_point['x'], incident_point['y'] - ris_point['y'])
-    incident_angle = float(np.degrees(np.arctan2(vec_incident[1], vec_incident[0])))
+    incident_angle = float(np.arctan2(vec_incident[1], vec_incident[0]))
 
     if len(reflected_points) == 0:
-        return (0.0, incident_angle + 90, 0.0)
+        return (incident_angle + np.pi / 2, 0.0, 0.0)
 
     reflected_angles = []
     for rp in reflected_points:
         vec = (rp['x'] - ris_point['x'], rp['y'] - ris_point['y'])
-        reflected_angles.append(float(np.degrees(np.arctan2(vec[1], vec[0]))))
+        reflected_angles.append(float(np.arctan2(vec[1], vec[0])))
 
     avg_reflected = sum(reflected_angles) / len(reflected_angles)
-    incident_from_opposite = incident_angle + 180
+    incident_from_opposite = incident_angle + np.pi
     bisector = (incident_from_opposite + avg_reflected) / 2
 
-    return (0.0, bisector - 90, 0.0)
+    return (bisector - np.pi / 2, 0.0, 0.0)
 
 def create_tx_actor(transmitter: Point, ris_points: List[Point], receivers: List[Point], K: int) -> Actor:
     """Create transmitter actor with horizontal linear array (1×K)."""
