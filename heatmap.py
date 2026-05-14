@@ -61,6 +61,7 @@ from heatmap_situations import (
     situations,
     ChannelMatrix
 )
+from sionna_channel_power_heatmap import render_power_heatmap
 
 
 def parse_args() -> argparse.Namespace:
@@ -1044,6 +1045,16 @@ def ber_heatmap_reflection_simulation(
     data_already_present = os.path.exists(data_filename) and not situation['force_recompute']
 
     channel_matrix = load_or_create_channel_matrix(situation)
+
+    os.makedirs(results_folder_pdf, exist_ok=True)
+    power_sources = ['T'] + [f'P{i+1}' for i in range(len(ris_points))]
+    for src in power_sources:
+        power_title = f"{title} - Power from {src}"
+        render_power_heatmap(
+            channel_matrix, situation, source=src,
+            save_path=f"{results_folder_pdf}/{power_title}.pdf",
+            title=power_title,
+        )
 
     if not data_already_present:
         ber_heatmap = HeatmapGenerator(situation, channel_matrix)

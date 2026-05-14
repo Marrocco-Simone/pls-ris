@@ -11,48 +11,56 @@ import glob
 import numpy as np
 import matplotlib.pyplot as plt
 
-from heatmap_situations import ChannelMatrix, situations  # noqa: F401
+from heatmap_situations import ChannelMatrix, Situation, situations
 
 
-def find_situation(name: str):
+def find_situation(name: str) -> Situation:
     for s in situations:
         if s['simulation_name'] == name:
             return s
     raise ValueError(f"Situation '{name}' not found")
 
 
-def plot_power(npz_path: str, source: str = 'T'):
-    data = np.load(npz_path, allow_pickle=True)
-    cm: ChannelMatrix = data['channel_matrix'][0]
+def _resolve_source_point(situation: Situation, source: str):
+    if source == 'T':
+        return situation['transmitter']
+    if source.startswith('P'):
+        return situation['ris_points'][int(source[1:]) - 1]
+    if source.startswith('R'):
+        return situation['receivers'][int(source[1:]) - 1]
+    raise ValueError(f"Unknown source '{source}'")
 
-    meta = cm.metadata
-    sim_name = cm.situation_name
-    situation = find_situation(sim_name)
+
+def render_power_heatmap(
+    channel_matrix: ChannelMatrix,
+    situation: Situation,
+    source: str = 'T',
+    save_path: str | None = None,
+    title: str | None = None,
+) -> None:
+    """Render channel power from `source` over the grid.
+
+    If `save_path` is given, save as PDF and close the figure; otherwise show().
+    """
+    meta = channel_matrix.metadata
+    sim_name = channel_matrix.situation_name
 
     res = meta['resolution']
-    gw = meta['grid_width']
-    gh = meta['grid_height']
-    width = meta['width']
-    height = meta['height']
+    gw = int(situation['width'] / res)
+    gh = int(situation['height'] / res)
+    width = situation['width']
+    height = situation['height']
 
-    if source == 'T':
-        src_point = situation['transmitter']
-    elif source.startswith('P'):
-        src_point = situation['ris_points'][int(source[1:]) - 1]
-    elif source.startswith('R'):
-        src_point = situation['receivers'][int(source[1:]) - 1]
-    else:
-        raise ValueError(f"Unknown source '{source}'")
+    src_point = _resolve_source_point(situation, source)
 
     grid = np.full((gh, gw), np.nan)
-    src_key = cm._point_to_key(src_point)
-    dests = cm.data.get(src_key, {})
+    src_key = channel_matrix._point_to_key(src_point)
+    dests = channel_matrix.data.get(src_key, {})
     for dest_key, H in dests.items():
         dx, dy = dest_key
         gx = int(round(dx / res))
         gy = int(round(dy / res))
         if 0 <= gx < gw and 0 <= gy < gh:
-            # grid[gy, gx] = np.linalg.norm(H, 'fro') ** 2
             grid[gy, gx] = np.abs(np.sum(H[0])) ** 2
 
     power_db = 10 * np.log10(grid + 1e-30)
@@ -70,12 +78,27 @@ def plot_power(npz_path: str, source: str = 'T'):
         ax.plot([b['x'], b['x']+b['width'], b['x']+b['width'], b['x'], b['x']],
                 [b['y'], b['y'], b['y']+b['height'], b['y']+b['height'], b['y']],
                 'r-', linewidth=2)
-    plt.colorbar(im, ax=ax, label='Channel power |H|_F^2 (dB)')
-    ax.set_title(f'{sim_name}  —  source {source}  ({len(dests)} dests)')
+    plt.colorbar(im, ax=ax, label=r'Channel power $|H|_F^2$ (dB)')
+    ax.set_title(title if title is not None
+                 else f'{sim_name}  —  source {source}  ({len(dests)} dests)')
     ax.set_xlabel('x [m]'); ax.set_ylabel('y [m]')
     ax.legend()
     plt.tight_layout()
-    plt.show()
+
+    if save_path is not None:
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        plt.savefig(save_path, dpi=300, format='pdf', bbox_inches='tight')
+        plt.close(fig)
+        print(f"Saved {save_path}")
+    else:
+        plt.show()
+
+
+def plot_power(npz_path: str, source: str = 'T'):
+    data = np.load(npz_path, allow_pickle=True)
+    cm: ChannelMatrix = data['channel_matrix'][0]
+    situation = find_situation(cm.situation_name)
+    render_power_heatmap(cm, situation, source=source)
 
 
 def main():
