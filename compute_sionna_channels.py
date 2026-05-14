@@ -138,7 +138,7 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         sionna_globals['seed'] = args.seed
 
 
-def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor) -> np.ndarray:
+def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor, p_solver: PathSolver) -> np.ndarray:
     """Compute channel matrix between transmitter and receiver."""
     scene.tx_array = PlanarArray(
         num_rows=tx.rows,
@@ -168,8 +168,6 @@ def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor) -> np.ndarray:
     scene.add(tx_obj)
     scene.add(rx_obj)
 
-    p_solver = PathSolver()
-
     paths = p_solver(
         scene=scene,
         max_depth=sionna_globals['max_depth'],
@@ -192,10 +190,7 @@ def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor) -> np.ndarray:
     scene.remove(tx.name)
     scene.remove(rx.name)
 
-    del paths, a, tau, h, tx_obj, rx_obj, p_solver
-    dr.sync_thread()
-    dr.flush_malloc_cache()
-    gc.collect()
+    del paths, a, tau, h, tx_obj, rx_obj
 
     return h_numpy
 
@@ -262,6 +257,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     scene.frequency = 3.5e9
     my_cam = Camera(position=mi.Point3f([situation['width']/2, situation['height']/2, 30]),
                    look_at=[situation['width']/2, situation['height']/2, 0])
+    p_solver = PathSolver()
 
     grid_width = int(situation['width'] / situation['resolution'])
     grid_height = int(situation['height'] / situation['resolution'])
@@ -422,7 +418,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                 continue
 
             try:
-                channel = compute_channel_matrix(scene, my_cam, source_actor, grid_actor)
+                channel = compute_channel_matrix(scene, my_cam, source_actor, grid_actor, p_solver)
                 channel_matrix.set(source_point, point, channel)
 
                 # Log channel power
@@ -435,11 +431,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                     'dest': (grid_x, grid_y),
                     'power': channel_power
                 })
-
-                del scene
-                gc.collect()
-                scene = load_scene(scene_path)
-                scene.frequency = 3.5e9
             except Exception as e:
                 import traceback
                 channel_stats['total_failed'] += 1
@@ -463,14 +454,12 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                     traceback.print_exc()
                     print(f"{'='*60}\n")
 
-                # Reload scene after error to ensure clean state
-                try:
-                    del scene
-                except:
-                    pass
-                gc.collect()
-                scene = load_scene(scene_path)
-                scene.frequency = 3.5e9
+                # Ensure the actors are removed so the scene stays clean for the next iteration
+                for actor_name in (source_actor.name, grid_actor.name):
+                    try:
+                        scene.remove(actor_name)
+                    except Exception:
+                        pass
 
         # Mark this grid point as processed and check for checkpoint
         processed_indices.add(grid_idx)
@@ -484,7 +473,9 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     if points_since_checkpoint > 0:
         save_checkpoint(channel_matrix, processed_indices, checkpoint_path)
 
-    del scene
+    del scene, p_solver
+    dr.sync_thread()
+    dr.flush_malloc_cache()
     gc.collect()
 
     # Print comprehensive channel generation summary
