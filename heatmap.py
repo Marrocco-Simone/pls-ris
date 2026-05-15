@@ -62,6 +62,12 @@ from heatmap_situations import (
     ChannelMatrix
 )
 from sionna_channel_power_heatmap import render_power_heatmap
+from sionna_utils import cos_incidence, calculate_orientation, resolve_ris_yaw
+
+
+def ris_leg_atten(ris_point: Point, other_point: Point, ris_yaw: float) -> float:
+    c = max(cos_incidence(ris_point, other_point, ris_yaw), 0.0)
+    return float(np.sqrt(c ** 3))
 
 
 def parse_args() -> argparse.Namespace:
@@ -391,6 +397,7 @@ class HeatmapGenerator(Heatmap):
     def __init__(self, situation: Situation, channel_matrix: ChannelMatrix):
         # TODO precheck that the situation data is ok (points outside the grid, ecc)
 
+        self.situation = situation
         self.situation_name = situation['simulation_name']
         self.channel_matrix = channel_matrix
         self.width = situation['width']
@@ -411,6 +418,12 @@ class HeatmapGenerator(Heatmap):
             self.points[f'P{i+1}'] = ris_point
         for i, receiver in enumerate(situation['receivers']):
             self.points[f'R{i+1}'] = receiver
+
+        manual_yaws = situation.get('ris_orientations')
+        self.ris_orientations: Dict[str, float | None] = {
+            f'P{i+1}': (float(np.radians(manual_yaws[i])) if manual_yaws is not None else None)
+            for i in range(len(situation['ris_points']))
+        }
 
         self.distance_graph = {}
         self.channel_graph = {}
@@ -565,6 +578,7 @@ class HeatmapGenerator(Heatmap):
         Ps: Dict[str, ndarray] = {}
         chain_to_last_P: Dict[str, ndarray] = {}
         normalitation_factor_for_chain_to_last_P: Dict[str, float] = {}
+        chain_atten: Dict[str, float] = {}
 
         def get_normalize_factor(H: ndarray):
             return 1 / np.max(np.abs(H))
@@ -588,9 +602,15 @@ class HeatmapGenerator(Heatmap):
                 Ps[p_label] = P
                 chain_to_last_P[p_label] = P @ H
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)
+                yaw_p = self.ris_orientations.get(p_label)
+                chain_atten[p_label] = (
+                    ris_leg_atten(self.points[p_label], self.points['T'], yaw_p)
+                    if yaw_p is not None else 1.0
+                )
             else:
                 P_chain: List[ndarray] = []
                 C_chain: List[ndarray] = []
+                atten_acc = 1.0
                 prev_label = p_label
                 curr_label = self.parent_tree[p_label]
                 while curr_label != 'T':
@@ -600,11 +620,20 @@ class HeatmapGenerator(Heatmap):
                     calculate_P(curr_label)
                     P = Ps[curr_label]
                     C = self.channel_graph[prev_label][curr_label]
+                    yaw_prev = self.ris_orientations.get(prev_label)
+                    yaw_curr = self.ris_orientations.get(curr_label)
+                    if yaw_prev is not None:
+                        atten_acc *= ris_leg_atten(self.points[prev_label], self.points[curr_label], yaw_prev)
+                    if yaw_curr is not None:
+                        atten_acc *= ris_leg_atten(self.points[curr_label], self.points[prev_label], yaw_curr)
                     P_chain.insert(0, P)
                     C_chain.insert(0, C)
                     prev_label = curr_label
                     curr_label = self.parent_tree[curr_label]
                 H = self.channel_graph['T'][prev_label]
+                yaw_root = self.ris_orientations.get(prev_label)
+                if yaw_root is not None:
+                    atten_acc *= ris_leg_atten(self.points[prev_label], self.points['T'], yaw_root)
                 P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
                 modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_receivers_channel_gain]
                 P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), modified_Gs, H, globals['eta'])
@@ -613,11 +642,38 @@ class HeatmapGenerator(Heatmap):
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)
                 for C in C_chain:
                     normalitation_factor_for_chain_to_last_P[p_label] *= get_normalize_factor(C)
+                chain_atten[p_label] = atten_acc
 
         for p_label, p_point in self.points.items():
             calculate_P(p_label)
 
-        return Ps, chain_to_last_P, normalitation_factor_for_chain_to_last_P
+        return Ps, chain_to_last_P, normalitation_factor_for_chain_to_last_P, chain_atten
+
+    def _actor_yaw(self, label: str) -> float | None:
+        """Yaw (radians) for a named actor (T, P*, R*) for arrow rendering."""
+        point = self.points[label]
+        ris_points = [self.points[k] for k in self.points if k.startswith('P')]
+        receivers = [self.points[k] for k in self.points if k.startswith('R')]
+        transmitter = self.points['T']
+
+        def first_visible_ris() -> Point | None:
+            for rp in ris_points:
+                if not line_intersects_building(self.buildings, point, rp):
+                    return rp
+            return ris_points[0] if ris_points else None
+
+        if label == 'T':
+            target = first_visible_ris() or (receivers[0] if receivers else None)
+            if target is None:
+                return None
+            return calculate_orientation(point, target)[0]
+        if label.startswith('R'):
+            target = first_visible_ris() or transmitter
+            return calculate_orientation(point, target)[0]
+        if label.startswith('P'):
+            ris_index = int(label[1:]) - 1
+            return resolve_ris_yaw(self.situation, ris_index, point, transmitter, receivers)
+        return None
 
     def _save_colorbar_legend(self, title: str, cmap='viridis', vmin=None, vmax=None, label='BER', orientation='horizontal'):
         """
@@ -720,6 +776,7 @@ class HeatmapGenerator(Heatmap):
         if show_points and self.points:
             c = 0.5 * self.resolution
             for label, point in self.points.items():
+                actor_key = label
                 x = point['x']
                 y = point['y']
                 if label[0] == 'R' and show_receivers_values and show_heatmap:
@@ -730,6 +787,16 @@ class HeatmapGenerator(Heatmap):
                     label += f" ({value:.2f})"
                 plt.plot(x + c, y + c, 'o', color=point_color, markersize=6)
                 plt.text(x + 2 * c, y + 2 * c, label, color=point_color, fontweight=1000, fontsize=20, bbox=dict(pad=0.2, boxstyle='round',  lw=0, ec=None, fc='black', alpha=0.3))
+
+                yaw = self._actor_yaw(actor_key)
+                if yaw is not None:
+                    arrow_len = max(1.5, 1.5 * self.resolution)
+                    plt.annotate(
+                        '',
+                        xy=(x + c + arrow_len * np.cos(yaw), y + c + arrow_len * np.sin(yaw)),
+                        xytext=(x + c, y + c),
+                        arrowprops=dict(arrowstyle='->', color=point_color, lw=1.5),
+                    )
             # * plot a line between all points if the lines is not crossing a building
             for label1, point_1 in self.points.items():
                 x1 = point_1['x']
@@ -910,6 +977,15 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
         for p_label in reachable_ris:
             F = channel_gain_from[p_label]  # RIS to point (K, N)
             H = ber_heatmap.channel_graph['T'][p_label]  # T to RIS (N, K)
+
+            yaw_p = ber_heatmap.ris_orientations.get(p_label)
+            if yaw_p is not None:
+                p_point = ber_heatmap.points[p_label]
+                att_in = ris_leg_atten(p_point, ber_heatmap.points['T'], yaw_p)
+                att_out = ris_leg_atten(p_point, point, yaw_p)
+                H = att_in * H
+                F = att_out * F
+
             norm_factor = 1.0 / np.max(np.abs(H))  # Active path normalization
 
             # Get connected receivers for null space
@@ -988,10 +1064,11 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
 
     # FALLBACK: Multi-RIS chains - use original loop
     errors: Dict[PathLoss, int] = {'product': 0, 'active': 0}
-    snr: Dict[str, float] = {'product': 0.0, 'active': 0.0, 'T': 0.0}
+    snr_accum: Dict[PathLoss, float] = {'product': 0.0, 'active': 0.0}
+    snr_T_accum = 0.0
 
     for n in range(num_symbols):
-        Ps, chain_to_last_P, norm_factors = ber_heatmap.get_new_RIS_configurations()
+        Ps, chain_to_last_P, norm_factors, chain_atten = ber_heatmap.get_new_RIS_configurations()
         effective_channel: Dict[PathLoss, ndarray] = {
             'product': np.zeros((globals['K'], globals['K']), dtype=complex),
             'active': np.zeros((globals['K'], globals['K']), dtype=complex)
@@ -1004,8 +1081,14 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
                 continue
             F = channel_gain_from[p_label]
             PH = chain_to_last_P[p_label]
-            effective_channel['product'] += F @ PH
-            effective_channel['active'] += F @ (PH * norm_factors[p_label])
+            yaw_p = ber_heatmap.ris_orientations.get(p_label)
+            leaf_atten = (
+                ris_leg_atten(ber_heatmap.points[p_label], point, yaw_p)
+                if yaw_p is not None else 1.0
+            )
+            total_atten = chain_atten[p_label] * leaf_atten
+            effective_channel['product'] += total_atten * (F @ PH)
+            effective_channel['active'] += total_atten * (F @ (PH * norm_factors[p_label]))
 
         if globals['use_noise_floor']:
             noise = create_random_noise_vector_from_noise_floor(globals['K'])
@@ -1019,7 +1102,24 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             else:
                 errors[path_loss] += simulate_ssk_transmission_reflection(globals['K'], effective_channel[path_loss], noise, globals['Pt_dbm'])
 
+        noise_power = calculate_signal_power(noise)
+        if noise_power > 0:
+            for path_loss in path_loss_types:
+                total_channel = (B + effective_channel[path_loss]) if has_direct_path else effective_channel[path_loss]
+                signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], total_channel, globals['Pt_dbm'])
+                if signal_power > 0:
+                    snr_accum[path_loss] += 10 * np.log10(signal_power / noise_power)
+            if has_direct_path:
+                power_T = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
+                if power_T > 0:
+                    snr_T_accum += 10 * np.log10(power_T / noise_power)
+
     ber = {pl: errors[pl] / num_symbols for pl in path_loss_types}
+    snr: Dict[str, float] = {
+        'product': snr_accum['product'] / num_symbols,
+        'active': snr_accum['active'] / num_symbols,
+        'T': snr_T_accum / num_symbols,
+    }
     return ber, snr, point_label
 
 
@@ -1049,11 +1149,10 @@ def ber_heatmap_reflection_simulation(
     os.makedirs(results_folder_pdf, exist_ok=True)
     power_sources = ['T'] + [f'P{i+1}' for i in range(len(ris_points))]
     for src in power_sources:
-        power_title = f"{title} - Power from {src}"
         render_power_heatmap(
             channel_matrix, situation, source=src,
-            save_path=f"{results_folder_pdf}/{power_title}.pdf",
-            title=power_title,
+            save_path=f"{results_folder_pdf}/{title} - Power from {src}.pdf",
+            title=f"Power from {src}",
         )
 
     if not data_already_present:

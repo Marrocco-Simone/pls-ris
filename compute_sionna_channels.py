@@ -19,7 +19,7 @@ from tqdm import tqdm
 from heatmap_situations import situations, Situation, Point, Building, ChannelMatrix
 from heatmap_utils import line_intersects_building, is_point_inside_building
 from multiprocess import Pool, cpu_count # pyright: ignore[reportAttributeAccessIssue]
-from sionna_utils import Actor, create_tx_actor, create_ris_actor, create_rx_actor, calculate_orientation
+from sionna_utils import Actor, create_tx_actor, create_ris_actor, create_rx_actor, calculate_orientation, resolve_ris_yaw
 
 if _USE_GPU:
     try:
@@ -304,16 +304,16 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     print("Computing point-to-point channels...")
     print(f"{'='*60}")
 
-    actor_T = create_tx_actor(transmitter, ris_points, receivers, K)
+    actor_T = create_tx_actor(transmitter, ris_points, receivers, K, buildings)
 
     actors_P = []
     for i, ris_point in enumerate(ris_points):
-        visible_receivers = [r for r in receivers if not line_intersects_building(buildings, ris_point, r)]
-        actors_P.append(create_ris_actor(f'P{i+1}', ris_point, transmitter, visible_receivers, N))
+        yaw_rad = resolve_ris_yaw(situation, i, ris_point, transmitter, receivers)
+        actors_P.append(create_ris_actor(f'P{i+1}', ris_point, yaw_rad, N))
 
     actors_R = []
     for i, receiver in enumerate(receivers):
-        actors_R.append(create_rx_actor(f'R{i+1}', receiver, ris_points, transmitter, K))
+        actors_R.append(create_rx_actor(f'R{i+1}', receiver, ris_points, transmitter, K, buildings))
 
     print(f"\n{'='*60}")
     print("Computing channels from sources to all grid points...")

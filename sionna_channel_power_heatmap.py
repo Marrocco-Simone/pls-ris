@@ -12,6 +12,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from heatmap_situations import ChannelMatrix, Situation, situations
+from sionna_utils import cos_incidence, resolve_ris_yaw
 
 
 def find_situation(name: str) -> Situation:
@@ -53,6 +54,14 @@ def render_power_heatmap(
 
     src_point = _resolve_source_point(situation, source)
 
+    src_yaw: float | None = None
+    if source.startswith('P') and situation.get('ris_orientations') is not None:
+        ris_index = int(source[1:]) - 1
+        src_yaw = resolve_ris_yaw(
+            situation, ris_index, src_point,
+            situation['transmitter'], situation['receivers'],
+        )
+
     grid = np.full((gh, gw), np.nan)
     src_key = channel_matrix._point_to_key(src_point)
     dests = channel_matrix.data.get(src_key, {})
@@ -61,9 +70,14 @@ def render_power_heatmap(
         gx = int(round(dx / res))
         gy = int(round(dy / res))
         if 0 <= gx < gw and 0 <= gy < gh:
-            grid[gy, gx] = np.abs(np.sum(H[0])) ** 2
+            power = np.abs(np.sum(H[0])) ** 2
+            if src_yaw is not None:
+                c = max(cos_incidence(src_point, {'x': dx, 'y': dy}, src_yaw), 0.0)
+                power *= c ** 3
+            grid[gy, gx] = power if power > 1e-30 else np.nan
 
-    power_db = 10 * np.log10(grid + 1e-30)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        power_db = 10 * np.log10(grid)
 
     finite = power_db[np.isfinite(power_db)]
     vmin, vmax = np.percentile(finite, [2, 98]) if finite.size else (None, None)

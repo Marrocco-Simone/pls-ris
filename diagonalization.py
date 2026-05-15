@@ -97,7 +97,7 @@ def calculate_ris_reflection_matrice(
     # * last N-JK²+JK columns of R and rows of Vh
     null_space_dim = N - J*K**2 + J*K
     if null_space_dim <= 0:
-        raise ValueError(f"No solution exists. Need more reflecting elements. Current: {N}, Required: >{J*K**2 - J*K}")
+        raise ValueError(f"No solution exists. Need more reflecting elements. Current: {N}, Required: >{J*K**2 - J*K} ({J}*({K}^2 - {K}))")
 
     first_singular_values = sigma[:N - null_space_dim]
     last_singular_values = sigma[-null_space_dim:]
@@ -139,7 +139,7 @@ def compute_null_space_basis(K: int, N: int, J: int, Gs: List[np.ndarray], H: np
     _, _, Vh = np.linalg.svd(W)
     null_space_dim = N - J*K**2 + J*K
     if null_space_dim <= 0:
-        raise ValueError(f"No solution exists. Need more reflecting elements.")
+        raise ValueError(f"No solution exists. Need more reflecting elements. Current: {N}, Required: >{J*K**2 - J*K} ({J}*({K}^2 - {K}))")
     return Vh[-null_space_dim:, :].T.conj()
 
 
