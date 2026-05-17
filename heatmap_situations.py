@@ -119,7 +119,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "Single Reflection v2",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.2,
@@ -161,7 +161,7 @@ situations: List[Situation] = [
         {
         "simulation_name": "RISs in series, only final v2",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.2,
@@ -239,7 +239,7 @@ situations: List[Situation] = [
         {
         "simulation_name": "RISs in parallel v2",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.2,
@@ -267,7 +267,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "Single Reflection - More Resolution",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.2,
