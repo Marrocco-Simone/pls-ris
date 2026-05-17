@@ -122,7 +122,7 @@ situations: List[Situation] = [
         "force_recompute": False,
         "width": 20,
         "height": 20,
-        "resolution": 0.2,
+        "resolution": 0.05,
         "buildings": [
             {'x': 0, 'y': 10, 'width': 7, 'height': 10},
             {'x': 8, 'y': 0, 'width': 1, 'height': 8},
@@ -132,8 +132,8 @@ situations: List[Situation] = [
             {'x': 8,'y': 10}      
         ],
         "receivers": [
-            {'x': 16,'y': 11},
-            {'x': 17,'y': 4}
+            {'x': 18,'y': 11},
+            {'x': 14,'y': 5}
         ],
         "ris_orientations": [-45.0]
     },
@@ -164,7 +164,7 @@ situations: List[Situation] = [
         "force_recompute": False,
         "width": 20,
         "height": 20,
-        "resolution": 0.2,
+        "resolution": 0.05,
         "buildings": [
             {'x': 0, 'y': 10, 'width': 10, 'height': 10},
             {'x': 10, 'y': 10, 'width': 4, 'height': 1},
@@ -179,7 +179,7 @@ situations: List[Situation] = [
             {'x': 16, 'y': 14}, 
             {'x': 12, 'y': 18}
         ],
-        "ris_orientations": [-45.0, 135.0]
+        "ris_orientations": [-30.0, 120.0]
     },
     {
         "simulation_name": "RISs in series",
@@ -242,7 +242,7 @@ situations: List[Situation] = [
         "force_recompute": False,
         "width": 20,
         "height": 20,
-        "resolution": 0.2,
+        "resolution": 0.05,
         "buildings": [
             { 'x': 8, 'y': 0, 'width': 1, 'height': 7 },
             { 'x': 12, 'y': 0, 'width': 1, 'height': 7 },
@@ -262,7 +262,7 @@ situations: List[Situation] = [
             {'x': 5, 'y': 13},
             {'x': 15, 'y': 7},
         ],
-        "ris_orientations": [-90.0, 45.0, -135.0, -45.0, 135.0]
+        "ris_orientations": [-45.0, 60.0, -135.0, -45.0, 120.0]
     },
     {
         "simulation_name": "Single Reflection - More Resolution",
@@ -270,7 +270,7 @@ situations: List[Situation] = [
         "force_recompute": False,
         "width": 20,
         "height": 20,
-        "resolution": 0.2,
+        "resolution": 0.05,
         "buildings": [
             {'x': 0, 'y': 10, 'width': 7, 'height': 10},
             {'x': 8, 'y': 0, 'width': 12, 'height': 8},
@@ -284,7 +284,7 @@ situations: List[Situation] = [
             {'x': 10,'y': 18}
         ],
         # todo remove
-        "ris_orientations": [-45.0]
+        "ris_orientations": [-30.0]
     },
     {
         "simulation_name": "Single Reflection - Rich Multipath",
