@@ -15,6 +15,15 @@ from heatmap_situations import ChannelMatrix, Situation, situations
 from sionna_utils import cos_incidence, resolve_ris_yaw
 
 
+def configure_latex():
+    try:
+        plt.rcParams['text.usetex'] = True
+        plt.rc('text.latex', preamble=r'\usepackage{amsmath}')
+        plt.rc('font', **{'family': 'serif', 'serif': ['Computer Modern']})
+    except Exception:
+        plt.rcParams['text.usetex'] = False
+
+
 def find_situation(name: str) -> Situation:
     for s in situations:
         if s['simulation_name'] == name:
@@ -82,30 +91,46 @@ def render_power_heatmap(
     finite = power_db[np.isfinite(power_db)]
     vmin, vmax = np.percentile(finite, [2, 98]) if finite.size else (None, None)
 
+    configure_latex()
+
     fig, ax = plt.subplots(figsize=(8, 7))
     im = ax.imshow(power_db, extent=(0, width, 0, height), origin='lower',
                    cmap='viridis', interpolation='nearest',
                    vmin=vmin, vmax=vmax)
     ax.plot(src_point['x'], src_point['y'], 'wo', markeredgecolor='k',
-            markersize=8, label=source)
+            markersize=8)
+    ax.annotate(source, xy=(src_point['x'], src_point['y']),
+                xytext=(6, 6), textcoords='offset points',
+                color='white', fontweight='bold',
+                bbox=dict(boxstyle='round,pad=0.2', fc='black', alpha=0.4, lw=0))
     for b in situation['buildings']:
         ax.plot([b['x'], b['x']+b['width'], b['x']+b['width'], b['x'], b['x']],
                 [b['y'], b['y'], b['y']+b['height'], b['y']+b['height'], b['y']],
                 'r-', linewidth=2)
-    plt.colorbar(im, ax=ax, label=r'Channel power $|H|_F^2$ (dB)')
+    plt.colorbar(im, ax=ax, label=r'$\left|\sum_j H_{0,j}\right|^2$ (dB)')
     ax.set_title(title if title is not None
-                 else f'{sim_name}  —  source {source}  ({len(dests)} dests)')
+                 else f'{sim_name}  —  source {source}  ({len(dests)} dests)',
+                 fontsize=11)
     ax.set_xlabel('x [m]'); ax.set_ylabel('y [m]')
-    ax.legend()
     plt.tight_layout()
 
-    if save_path is not None:
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        plt.savefig(save_path, dpi=300, format='pdf', bbox_inches='tight')
-        plt.close(fig)
-        print(f"Saved {save_path}")
-    else:
-        plt.show()
+    try:
+        if save_path is not None:
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
+            plt.savefig(save_path, dpi=300, format='pdf', bbox_inches='tight')
+            plt.close(fig)
+            print(f"Saved {save_path}")
+        else:
+            plt.show()
+    except RuntimeError as e:
+        if "latex could not be found" in str(e):
+            print(f"Warning: LaTeX rendering failed, retrying with default font")
+            plt.close(fig)
+            plt.rcParams['text.usetex'] = False
+            render_power_heatmap(channel_matrix, situation, source=source,
+                                 save_path=save_path, title=title)
+            return
+        raise
 
 
 def plot_power(npz_path: str, source: str = 'T'):

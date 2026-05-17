@@ -335,6 +335,128 @@ def _create_random_channel_matrix(situation: Situation) -> ChannelMatrix:
             channel_matrix.set(source_point, point, channel)
     return channel_matrix
 
+def _compute_chain_Ps(
+    channel_matrix: ChannelMatrix,
+    situation: Situation,
+    eta: float,
+) -> Dict[str, ndarray]:
+    """Compute one P per RIS, walking parent chains exactly like
+    HeatmapGenerator.get_new_RIS_configurations: a downstream RIS sees its
+    receivers through `G_j @ P_prev @ C_last` and is fed by `H = T→root_of_chain`,
+    not by a direct T→Pi link. Yaw cos³ attenuation is intentionally omitted
+    here — render_power_heatmap re-applies it on the rendered leg.
+    """
+    transmitter = situation['transmitter']
+    ris_points = situation['ris_points']
+    receivers = situation['receivers']
+    buildings = situation['buildings']
+
+    points: Dict[str, Point] = {'T': transmitter}
+    for i, p in enumerate(ris_points):
+        points[f'P{i+1}'] = p
+    for i, r in enumerate(receivers):
+        points[f'R{i+1}'] = r
+
+    def has_los(a: Point, b: Point) -> bool:
+        return not line_intersects_building(buildings, a, b)
+
+    parent_tree: Dict[str, str] = {'T': 'T'}
+    visited: set = set()
+    def assign_parents_dfs(label: str) -> None:
+        if label in visited or label.startswith('R'):
+            return
+        visited.add(label)
+        for other_label, other_point in points.items():
+            if other_label == label or other_label.startswith('R'):
+                continue
+            if other_label in parent_tree:
+                continue
+            if has_los(points[label], other_point):
+                parent_tree[other_label] = label
+        for other_label, parent in list(parent_tree.items()):
+            if parent == label and other_label != label:
+                assign_parents_dfs(other_label)
+    assign_parents_dfs('T')
+
+    Ps: Dict[str, ndarray] = {}
+
+    def calculate_P(p_label: str) -> None:
+        if not p_label.startswith('P') or p_label in Ps:
+            return
+        if p_label not in parent_tree:
+            return
+
+        p_point = points[p_label]
+        connected_Gs: List[ndarray] = []
+        for r_label, r_point in points.items():
+            if not r_label.startswith('R'):
+                continue
+            if not has_los(p_point, r_point):
+                continue
+            G = channel_matrix.get(p_point, r_point)
+            if G is None:
+                continue
+            connected_Gs.append(G)
+
+        if parent_tree[p_label] == 'T':
+            H = channel_matrix.get(transmitter, p_point)
+            if H is None:
+                return
+            N, K = H.shape
+            P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), connected_Gs, H, eta)
+            Ps[p_label] = P
+            return
+
+        P_chain: List[ndarray] = []
+        C_chain: List[ndarray] = []
+        prev_label = p_label
+        curr_label = parent_tree[p_label]
+        while curr_label != 'T':
+            if not curr_label.startswith('P'):
+                curr_label = parent_tree[curr_label]
+                continue
+            calculate_P(curr_label)
+            if curr_label not in Ps:
+                return
+            C = channel_matrix.get(points[prev_label], points[curr_label])
+            if C is None:
+                return
+            P_chain.insert(0, Ps[curr_label])
+            C_chain.insert(0, C)
+            prev_label = curr_label
+            curr_label = parent_tree[curr_label]
+        H = channel_matrix.get(transmitter, points[prev_label])
+        if H is None:
+            return
+        P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
+        modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_Gs]
+        N, K = H.shape
+        P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), modified_Gs, H, eta)
+        Ps[p_label] = P
+
+    for p_label in points:
+        calculate_P(p_label)
+
+    return Ps
+
+
+def _build_gp_channel_matrix(
+    channel_matrix: ChannelMatrix,
+    ris_point: Point,
+    P: ndarray,
+) -> ChannelMatrix:
+    """Return a ChannelMatrix whose only populated source is `ris_point`, with
+    each destination channel replaced by `G_dest @ P`. render_power_heatmap
+    reads only the requested source, so other entries are unnecessary."""
+    gp = ChannelMatrix()
+    gp.situation_name = channel_matrix.situation_name
+    gp.metadata = channel_matrix.metadata
+    src_key = channel_matrix._point_to_key(ris_point)
+    src_dests = channel_matrix.data.get(src_key, {})
+    gp.data[src_key] = {dest_key: G_dest @ P for dest_key, G_dest in src_dests.items()}
+    return gp
+
+
 def configure_latex():
     """Configure matplotlib to use LaTeX for better text rendering."""
     try:
@@ -1152,7 +1274,21 @@ def ber_heatmap_reflection_simulation(
         render_power_heatmap(
             channel_matrix, situation, source=src,
             save_path=f"{results_folder_pdf}/{title} - Power from {src}.pdf",
-            title=f"Power from {src}",
+            title=(fr"$|H|$ from {src}" if src == 'T'
+                   else fr"$|G \cdot I|$ from {src} (no diagonalization, $P = I$)"),
+        )
+
+    chain_Ps = _compute_chain_Ps(channel_matrix, situation, globals['eta'])
+    for i, ris_point in enumerate(ris_points):
+        p_label = f'P{i+1}'
+        if p_label not in chain_Ps:
+            print(f"⚠ Skipping GP plot for {p_label}: no chain to T or missing channels")
+            continue
+        gp_matrix = _build_gp_channel_matrix(channel_matrix, ris_point, chain_Ps[p_label])
+        render_power_heatmap(
+            gp_matrix, situation, source=p_label,
+            save_path=f"{results_folder_pdf}/{title} - GP from {p_label}.pdf",
+            title=fr"$|G \cdot P|$ from {p_label} (post-diagonalization)",
         )
 
     if not data_already_present:
