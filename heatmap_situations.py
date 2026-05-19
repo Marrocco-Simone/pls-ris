@@ -135,7 +135,7 @@ situations: List[Situation] = [
             {'x': 18,'y': 11},
             {'x': 14,'y': 5}
         ],
-        "ris_orientations": [-45.0]
+        # "ris_orientations": [-45.0]
     },
     {
         "simulation_name": "RISs in series, only final",
@@ -179,7 +179,7 @@ situations: List[Situation] = [
             {'x': 16, 'y': 14}, 
             {'x': 12, 'y': 18}
         ],
-        "ris_orientations": [-30.0, 120.0]
+        # "ris_orientations": [-30.0, 120.0]
     },
     {
         "simulation_name": "RISs in series",
@@ -262,7 +262,7 @@ situations: List[Situation] = [
             {'x': 5, 'y': 13},
             {'x': 15, 'y': 7},
         ],
-        "ris_orientations": [-45.0, 60.0, -135.0, -45.0, 120.0]
+        # "ris_orientations": [-45.0, 60.0, -135.0, -45.0, 120.0]
     },
     {
         "simulation_name": "Single Reflection - More Resolution",
@@ -284,7 +284,7 @@ situations: List[Situation] = [
             {'x': 10,'y': 18}
         ],
         # todo remove
-        "ris_orientations": [-30.0]
+        # "ris_orientations": [-30.0]
     },
     {
         "simulation_name": "Single Reflection - Rich Multipath",
