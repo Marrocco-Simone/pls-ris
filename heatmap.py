@@ -83,7 +83,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--snr_db', type=int, help='SNR in dB (for fixed SNR mode)')
     parser.add_argument('--sionna_channels_path', type=str, default=None,
                         help='Path to Sionna channel matrices directory (enables Sionna mode)')
-    
+    parser.add_argument('--disable_angle_attenuation', dest='disable_angle_attenuation',
+                        action='store_true',
+                        help='Force-disable cos³ angle attenuation even when '
+                             'ris_orientations is set in the situation. Sanity-check '
+                             'toggle; equivalent to removing ris_orientations from '
+                             'every situation but without editing the file.')
+    parser.set_defaults(disable_angle_attenuation=None)
+
     return parser.parse_args()
 
 
@@ -107,6 +114,8 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         globals['snr_db'] = args.snr_db
     if args.sionna_channels_path is not None:
         globals['sionna_channels_path'] = args.sionna_channels_path
+    if args.disable_angle_attenuation is not None:
+        globals['disable_angle_attenuation'] = args.disable_angle_attenuation
 
 
 def compute_results_folders() -> Tuple[str, str, str]:
@@ -130,6 +139,7 @@ class Globals(TypedDict):
     eta: float
     snr_db: int
     sionna_channels_path: str | None
+    disable_angle_attenuation: bool
 
 globals: Globals = {
     'K': 4,
@@ -140,6 +150,7 @@ globals: Globals = {
     'Pt_dbm': 0.0,
     'snr_db': 10,
     'sionna_channels_path': None,
+    'disable_angle_attenuation': False,
 }
 
 # Results folders will be computed in main() after CLI argument parsing
@@ -535,10 +546,14 @@ class HeatmapGenerator(Heatmap):
             self.points[f'R{i+1}'] = receiver
 
         manual_yaws = situation.get('ris_orientations')
+        if globals.get('disable_angle_attenuation', False):
+            # Sanity-check toggle: behave as if ris_orientations were never set.
+            manual_yaws = None
         self.ris_orientations: Dict[str, float | None] = {
             f'P{i+1}': (float(np.radians(manual_yaws[i])) if manual_yaws is not None else None)
             for i in range(len(situation['ris_points']))
         }
+        self.show_orientations: bool = manual_yaws is not None
 
         self.distance_graph = {}
         self.channel_graph = {}
@@ -781,6 +796,8 @@ class HeatmapGenerator(Heatmap):
 
     def _actor_yaw(self, label: str) -> float | None:
         """Yaw (radians) for a named actor (T, P*, R*) for arrow rendering."""
+        if not self.show_orientations:
+            return None
         point = self.points[label]
         ris_points = [self.points[k] for k in self.points if k.startswith('P')]
         receivers = [self.points[k] for k in self.points if k.startswith('R')]
