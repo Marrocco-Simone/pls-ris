@@ -90,6 +90,13 @@ def parse_args() -> argparse.Namespace:
                              'toggle; equivalent to removing ris_orientations from '
                              'every situation but without editing the file.')
     parser.set_defaults(disable_angle_attenuation=None)
+    parser.add_argument('--beamforming', type=str, choices=['random', 'max_gain_fair'],
+                        default=None,
+                        help='How to pick the null-space coefficient vector a. '
+                             '"random" (default) draws a Gaussian per symbol (PLS-friendly). '
+                             '"max_gain_fair" picks the deterministic a maximizing the minimum '
+                             'per-receiver gain (Erika Scaltrito\'s thesis sec. 3.2.1); '
+                             'best-case SNR, no PLS guarantee.')
 
     return parser.parse_args()
 
@@ -116,15 +123,19 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         globals['sionna_channels_path'] = args.sionna_channels_path
     if args.disable_angle_attenuation is not None:
         globals['disable_angle_attenuation'] = args.disable_angle_attenuation
+    if args.beamforming is not None:
+        globals['beamforming'] = args.beamforming
 
 
 def compute_results_folders() -> Tuple[str, str, str]:
     """Compute results folder paths based on current globals."""
     prefix = "sionna" if globals['sionna_channels_path'] else "stochastic"
+    bf_tag = '' if globals['beamforming'] == 'random' else f'_bf_{globals["beamforming"]}'
     results_folder = (
         f'./heatmap/{prefix}_K{globals["K"]}_N{globals["N"]}_symbols{globals["num_symbols"]}_eta{int(globals["eta"]*100)}'
         f'_Pt{int(globals["Pt_dbm"])}dBm'
         f'{"_noise_floor" if globals["use_noise_floor"] else f"_fixed_snr{globals["snr_db"]}dB"}'
+        f'{bf_tag}'
     )
     results_folder_pdf = results_folder + '/pdf'
     results_folder_data = results_folder + '/data'
@@ -140,6 +151,7 @@ class Globals(TypedDict):
     snr_db: int
     sionna_channels_path: str | None
     disable_angle_attenuation: bool
+    beamforming: Literal['random', 'max_gain_fair']
 
 globals: Globals = {
     'K': 4,
@@ -151,6 +163,7 @@ globals: Globals = {
     'snr_db': 10,
     'sionna_channels_path': None,
     'disable_angle_attenuation': False,
+    'beamforming': 'random',
 }
 
 # Results folders will be computed in main() after CLI argument parsing
@@ -407,7 +420,7 @@ def _compute_chain_Ps(
             if H is None:
                 return
             N, K = H.shape
-            P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), connected_Gs, H, eta)
+            P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), connected_Gs, H, eta, method=globals['beamforming'])
             Ps[p_label] = P
             return
 
@@ -435,7 +448,7 @@ def _compute_chain_Ps(
         P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
         modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_Gs]
         N, K = H.shape
-        P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), modified_Gs, H, eta)
+        P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), modified_Gs, H, eta, method=globals['beamforming'])
         Ps[p_label] = P
 
     for p_label in points:
@@ -759,7 +772,7 @@ class HeatmapGenerator(Heatmap):
 
             if self.parent_tree[p_label] == 'T':
                 H = self.channel_graph['T'][p_label]
-                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), connected_receivers_channel_gain, H, globals['eta'])
+                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), connected_receivers_channel_gain, H, globals['eta'], method=globals['beamforming'])
                 Ps[p_label] = P
                 chain_to_last_P[p_label] = P @ H
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)
@@ -782,7 +795,7 @@ class HeatmapGenerator(Heatmap):
                 H = self.channel_graph['T'][prev_label]
                 P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
                 modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_receivers_channel_gain]
-                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), modified_Gs, H, globals['eta'])
+                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), modified_Gs, H, globals['eta'], method=globals['beamforming'])
                 Ps[p_label] = P
                 chain_to_last_P[p_label] = P_prev @ C_chain[-1] @ P @ H
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)

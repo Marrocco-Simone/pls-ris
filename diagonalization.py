@@ -50,6 +50,83 @@ def calculate_W_multiple(K: int, N: int, J: int, Gs: List[np.ndarray], H: np.nda
 
     return W_combined
 
+def calculate_A_total_power_single(K: int, N: int, G: np.ndarray, H: np.ndarray) -> np.ndarray:
+    """Build A such that ||G diag(p) H||_F^2 = p^H A p (per Erika Scaltrito's thesis, sec. 3.2.1)."""
+    A = np.zeros((N, N), dtype=complex)
+    for i in range(K):
+        g_i = G[i, :]
+        for j in range(K):
+            h_j = H[:, j]
+            v = g_i * h_j.T
+            A += np.outer(v.conj(), v)
+    return A
+
+
+def calculate_A_total_power_multiple(K: int, N: int, Gs: List[np.ndarray], H: np.ndarray) -> np.ndarray:
+    A = np.zeros((N, N), dtype=complex)
+    for G in Gs:
+        A += calculate_A_total_power_single(K, N, G, H)
+    return A
+
+
+def choose_a_in_null_space(
+    null_space_basis: np.ndarray,
+    Gs: List[np.ndarray],
+    H: np.ndarray,
+    K: int,
+    method: str = "random",
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Pick null-space coefficients `a` so that p = U a respects the diagonalization
+    constraint. `random` draws Gaussian (PLS-friendly). `max_gain_fair` picks the
+    `a` that maximizes min_j ||G_j diag(p) H||_F^2 across the receivers in Gs —
+    deterministic, destroys multiplicative randomness, useful only for best-case
+    SNR characterization."""
+    d = null_space_basis.shape[1]
+
+    if method == "random":
+        if rng is None:
+            return np.random.normal(0, 1, (d,)) + 1j * np.random.normal(0, 1, (d,))
+        return rng.normal(0, 1, (d,)) + 1j * rng.normal(0, 1, (d,))
+
+    if method == "max_gain_fair":
+        if d == 1:
+            return np.array([1.0 + 0j])
+        if len(Gs) <= 1:
+            # Single receiver: max-min == max sum == leading eigvec of M
+            A = calculate_A_total_power_multiple(K, null_space_basis.shape[0], Gs, H)
+            M = null_space_basis.conj().T @ A @ null_space_basis
+            vals, vecs = np.linalg.eigh(M)
+            return vecs[:, np.argmax(vals)]
+
+        # Per-receiver gain matrices, projected into null space
+        Ms = [null_space_basis.conj().T
+              @ calculate_A_total_power_single(K, null_space_basis.shape[0], G, H)
+              @ null_space_basis for G in Gs]
+
+        candidates = []
+        for M_j in Ms:
+            vals, vecs = np.linalg.eigh(M_j)
+            for i in range(min(5, d)):
+                candidates.append(vecs[:, -i - 1])
+
+        rng_cand = rng if rng is not None else np.random.default_rng(42)
+        n_random = max(0, min(100, d * 10) - len(candidates))
+        for _ in range(n_random):
+            c = rng_cand.normal(0, 1, (d,)) + 1j * rng_cand.normal(0, 1, (d,))
+            candidates.append(c / (np.linalg.norm(c) + 1e-12))
+
+        best_a, best_min = None, -np.inf
+        for c in candidates:
+            gains = [float(np.real(c.conj().T @ M_j @ c)) for M_j in Ms]
+            mg = min(gains)
+            if mg > best_min:
+                best_min, best_a = mg, c
+        return best_a if best_a is not None else candidates[0]
+
+    raise ValueError(f"Unknown method: {method}")
+
+
 def generate_random_channel_matrix(rows: int, cols: int) -> np.ndarray:
     """
     Generate a random complex channel matrix.
@@ -70,6 +147,7 @@ def calculate_ris_reflection_matrice(
     Gs: List[np.ndarray],
     H: np.ndarray,
     eta: float,
+    method: str = "random",
 ) -> Tuple[np.ndarray, float]:
     """
     Calculate reflection matrices for M RIS surfaces.
@@ -117,13 +195,22 @@ def calculate_ris_reflection_matrice(
     if null_space_basis.shape != (N, null_space_dim):
         raise ValueError(f"Invalid null space basis shape: {null_space_basis.shape}, should be ({N}, {null_space_dim})")
 
-    a = np.random.normal(0, 1, (null_space_dim,)) + 1j * np.random.normal(0, 1, (null_space_dim,))
+    a = choose_a_in_null_space(null_space_basis, Gs, H, K, method=method)
 
     p_unnormalized = null_space_basis @ a
     p = eta * p_unnormalized / np.max(np.abs(p_unnormalized))
     P = np.diag(p)
     dor = 2 * null_space_dim
     return P, dor
+
+def compute_optimal_p_max_gain_fair(
+    null_space_basis: np.ndarray, Gs: List[np.ndarray], H: np.ndarray, K: int, eta: float
+) -> np.ndarray:
+    """Convenience: compute the single deterministic p that the max_gain_fair criterion produces."""
+    a = choose_a_in_null_space(null_space_basis, Gs, H, K, method="max_gain_fair")
+    p_unnormalized = null_space_basis @ a
+    return eta * p_unnormalized / np.max(np.abs(p_unnormalized))
+
 
 def compute_null_space_basis(K: int, N: int, J: int, Gs: List[np.ndarray], H: np.ndarray) -> np.ndarray:
     """
