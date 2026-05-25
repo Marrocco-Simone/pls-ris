@@ -61,7 +61,10 @@ from sionna_utils import cos_incidence, calculate_orientation, resolve_ris_yaw
 
 def ris_leg_atten(ris_point: Point, other_point: Point, ris_yaw: float) -> float:
     c = max(cos_incidence(ris_point, other_point, ris_yaw), 0.0)
-    return float(np.sqrt(c ** 3))
+    if c <= 0.0:
+        return 0.0
+    # return float(np.sqrt(c ** 3))
+    return 1.0
 
 
 def parse_args() -> argparse.Namespace:
