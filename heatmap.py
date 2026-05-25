@@ -1,6 +1,7 @@
 import argparse
 import glob
 import os
+import re
 
 for thread_env_var in (
     'OMP_NUM_THREADS',
@@ -127,12 +128,28 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         globals['beamforming'] = args.beamforming
 
 
+def _extract_sionna_tag(sionna_channels_path: str | None) -> str:
+    """Pull depth/los markers out of the sionna channels path so results
+    folders for different ray-trace settings don't collide."""
+    if not sionna_channels_path:
+        return ''
+    tag = ''
+    m_depth = re.search(r'depth(\d+)', sionna_channels_path)
+    if m_depth:
+        tag += f'_depth{m_depth.group(1)}'
+    m_los = re.search(r'los(True|False)', sionna_channels_path)
+    if m_los:
+        tag += f'_los{m_los.group(1)}'
+    return tag
+
+
 def compute_results_folders() -> Tuple[str, str, str]:
     """Compute results folder paths based on current globals."""
     prefix = "sionna" if globals['sionna_channels_path'] else "stochastic"
     bf_tag = '' if globals['beamforming'] == 'random' else f'_bf_{globals["beamforming"]}'
+    sionna_tag = _extract_sionna_tag(globals['sionna_channels_path'])
     results_folder = (
-        f'./heatmap/{prefix}_K{globals["K"]}_N{globals["N"]}_symbols{globals["num_symbols"]}_eta{int(globals["eta"]*100)}'
+        f'./heatmap/{prefix}_K{globals["K"]}_N{globals["N"]}{sionna_tag}_symbols{globals["num_symbols"]}_eta{int(globals["eta"]*100)}'
         f'_Pt{int(globals["Pt_dbm"])}dBm'
         f'{"_noise_floor" if globals["use_noise_floor"] else f"_fixed_snr{globals["snr_db"]}dB"}'
         f'{bf_tag}'
