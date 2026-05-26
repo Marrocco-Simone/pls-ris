@@ -1120,7 +1120,9 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
 
     errors: Dict[PathLoss, int] = {'product': 0, 'active': 0}
     snr_accum: Dict[PathLoss, float] = {'product': 0.0, 'active': 0.0}
+    snr_count: Dict[PathLoss, int] = {'product': 0, 'active': 0}
     snr_T_accum = 0.0
+    snr_T_count = 0
 
     for n in range(num_symbols):
         Ps, chain_to_last_P, norm_factors = ber_heatmap.get_new_RIS_configurations()
@@ -1154,17 +1156,19 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
                 signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], total_channel, globals['Pt_dbm'])
                 if signal_power > 0:
                     snr_accum[path_loss] += 10 * np.log10(signal_power / noise_power)
+                    snr_count[path_loss] += 1
             if has_direct_path:
                 power_T = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
                 if power_T > 0:
                     snr_T_accum += 10 * np.log10(power_T / noise_power)
+                    snr_T_count += 1
 
     ber = {pl: errors[pl] / num_symbols for pl in path_loss_types}
     snr: Dict[str, float] = {
-        'product': snr_accum['product'] / num_symbols,
-        'active': snr_accum['active'] / num_symbols,
-        'T': snr_T_accum / num_symbols,
+        pl: (snr_accum[pl] / snr_count[pl]) if snr_count[pl] > 0 else np.nan
+        for pl in path_loss_types
     }
+    snr['T'] = (snr_T_accum / snr_T_count) if snr_T_count > 0 else np.nan
     return ber, snr, point_label
 
 
