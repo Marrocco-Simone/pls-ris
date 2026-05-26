@@ -108,16 +108,8 @@ def main():
     print("Generating XML scene files...")
     print("=" * 60)
 
-    # Scenes with hand-authored XML (e.g. ray-traced digital twins like Trento)
-    # must not be overwritten by the rectangular-Cube generator.
-    HAND_AUTHORED = {"Trento"}
-
     for situation in situations:
         simulation_name = situation['simulation_name']
-
-        if simulation_name in HAND_AUTHORED:
-            print(f"⊘ Skipping {simulation_name}.xml (hand-authored scene)")
-            continue
 
         # Generate XML (force overwrite)
         output_path = os.path.join(output_dir, f"{simulation_name}.xml")
