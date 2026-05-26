@@ -137,6 +137,30 @@ situations: List[Situation] = [
         ],
         "ris_orientations": [-45.0]
     },
+        {
+        "simulation_name": "Single Reflection v3",
+        "calculate": True,
+        "force_recompute": False,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.05,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
+            {'x': 8, 'y': 0, 'width': 1, 'height': 8},
+            {'x': 9, 'y': 0, 'width': 11, 'height': 4},
+            {'x': 0, 'y': 0, 'width': 4, 'height': 10},
+            {'x': 7, 'y': 16, 'width': 12, 'height': 4},
+        ],
+        "transmitter": {'x': 6,'y': 3},
+        "ris_points": [
+            {'x': 8,'y': 10}      
+        ],
+        "receivers": [
+            {'x': 18,'y': 11},
+            {'x': 14,'y': 5}
+        ],
+        "ris_orientations": [-45.0]
+    },
     {
         "simulation_name": "RISs in series, only final",
         "calculate": False,
