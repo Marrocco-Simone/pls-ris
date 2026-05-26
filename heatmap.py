@@ -864,6 +864,38 @@ class HeatmapGenerator(Heatmap):
 
         return Ps, chain_to_last_P, normalitation_factor_for_chain_to_last_P
 
+    def precompute_ris_configurations(self, num_symbols: int) -> None:
+        """Pre-compute num_symbols RIS configurations once.
+
+        The Ps, chain_to_last_P, and norm_factors returned by
+        get_new_RIS_configurations() depend only on labeled-point channels
+        (T, P*, R*) and the random vector a, not on the grid point.
+        Previously process_point recomputed them per (point, symbol),
+        wasting num_points × num_symbols calls when num_symbols suffice.
+        Stacks into (num_symbols, ...) arrays per RIS for fast vectorized
+        access from process_point's symbol loop.
+        """
+        per_symbol_chain: List[Dict[str, ndarray]] = []
+        per_symbol_norm: List[Dict[str, float]] = []
+        for _ in tqdm(range(num_symbols), desc="Pre-computing RIS configurations"):
+            _, chain_to_last_P, norm_factors = self.get_new_RIS_configurations()
+            per_symbol_chain.append(chain_to_last_P)
+            per_symbol_norm.append(norm_factors)
+
+        p_labels = sorted({lbl for d in per_symbol_chain for lbl in d.keys()})
+        self.chain_to_last_P_stack: Dict[str, ndarray] = {}
+        self.norm_factors_stack: Dict[str, ndarray] = {}
+        for lbl in p_labels:
+            sample_PH = next(d[lbl] for d in per_symbol_chain if lbl in d)
+            stack = np.zeros((num_symbols,) + sample_PH.shape, dtype=sample_PH.dtype)
+            norm_stack = np.zeros(num_symbols, dtype=np.float64)
+            for n, (d, nd) in enumerate(zip(per_symbol_chain, per_symbol_norm)):
+                if lbl in d:
+                    stack[n] = d[lbl]
+                    norm_stack[n] = nd[lbl]
+            self.chain_to_last_P_stack[lbl] = stack
+            self.norm_factors_stack[lbl] = norm_stack
+
     def _actor_yaw(self, label: str) -> float | None:
         """Yaw (radians) for a named actor (T, P*, R*) for arrow rendering."""
         if not self.show_orientations:
@@ -1161,7 +1193,6 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
     snr_T_count = 0
 
     for n in range(num_symbols):
-        Ps, chain_to_last_P, norm_factors = ber_heatmap.get_new_RIS_configurations()
         effective_channel: Dict[PathLoss, ndarray] = {
             'product': np.zeros((globals['K'], globals['K']), dtype=complex),
             'active': np.zeros((globals['K'], globals['K']), dtype=complex)
@@ -1169,9 +1200,10 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
 
         for p_label, total_atten in total_attens.items():
             F = channel_gain_from[p_label]
-            PH = chain_to_last_P[p_label]
+            PH = ber_heatmap.chain_to_last_P_stack[p_label][n]
+            norm_p = ber_heatmap.norm_factors_stack[p_label][n]
             effective_channel['product'] += total_atten * (F @ PH)
-            effective_channel['active'] += total_atten * (F @ (PH * norm_factors[p_label]))
+            effective_channel['active'] += total_atten * (F @ (PH * norm_p))
 
         if globals['use_noise_floor']:
             noise = create_random_noise_vector_from_noise_floor(globals['K'])
@@ -1259,6 +1291,7 @@ def ber_heatmap_reflection_simulation(
 
     if not data_already_present:
         ber_heatmap = HeatmapGenerator(situation, channel_matrix)
+        ber_heatmap.precompute_ris_configurations(globals['num_symbols'])
 
         points_list: List[Point] = []
         for y in range(ber_heatmap.grid_height):
