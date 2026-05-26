@@ -210,7 +210,7 @@ def save_checkpoint(channel_matrix: ChannelMatrix, processed_indices: set, check
         channel_matrix=np.array([channel_matrix], dtype=object),
         processed_indices=np.array(list(processed_indices))
     )
-    print(f"\n✓ Checkpoint saved: {len(processed_indices)} grid points processed")
+    # print(f"\n✓ Checkpoint saved: {len(processed_indices)} grid points processed")
 
 
 def load_checkpoint(checkpoint_path: str) -> Tuple[ChannelMatrix | None, set]:
