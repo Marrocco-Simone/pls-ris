@@ -440,7 +440,7 @@ def _compute_chain_Ps(
             if H is None:
                 return
             N, K = H.shape
-            P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), connected_Gs, H, eta, method=globals['beamforming'])
+            P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), connected_Gs, H, eta, method='max_gain_fair')
             Ps[p_label] = P
             return
 
@@ -468,7 +468,7 @@ def _compute_chain_Ps(
         P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
         modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_Gs]
         N, K = H.shape
-        P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), modified_Gs, H, eta, method=globals['beamforming'])
+        P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), modified_Gs, H, eta, method='max_gain_fair')
         Ps[p_label] = P
 
     for p_label in points:
@@ -1192,6 +1192,7 @@ def ber_heatmap_reflection_simulation(
     channel_matrix = load_or_create_channel_matrix(situation)
 
     os.makedirs(results_folder_pdf, exist_ok=True)
+    power_vmin, power_vmax = -100.0, -20.0
     power_sources = ['T'] + [f'P{i+1}' for i in range(len(ris_points))]
     for src in power_sources:
         render_power_heatmap(
@@ -1199,6 +1200,7 @@ def ber_heatmap_reflection_simulation(
             save_path=f"{results_folder_pdf}/{title} - Power from {src}.pdf",
             title=(fr"$|H|$ from {src}" if src == 'T'
                    else fr"$|G \cdot I|$ from {src} (no diagonalization, $P = I$)"),
+            vmin=power_vmin, vmax=power_vmax,
         )
 
     chain_Ps = _compute_chain_Ps(channel_matrix, situation, globals['eta'])
@@ -1211,7 +1213,8 @@ def ber_heatmap_reflection_simulation(
         render_power_heatmap(
             gp_matrix, situation, source=p_label,
             save_path=f"{results_folder_pdf}/{title} - GP from {p_label}.pdf",
-            title=fr"$|G \cdot P|$ from {p_label} (post-diagonalization)",
+            title=fr"$|G \cdot P|$ from {p_label} (post-diagonalization, max-gain-fair $P$)",
+            vmin=power_vmin, vmax=power_vmax,
         )
 
     if not data_already_present:

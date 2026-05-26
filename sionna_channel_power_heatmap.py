@@ -47,6 +47,8 @@ def render_power_heatmap(
     source: str = 'T',
     save_path: str | None = None,
     title: str | None = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
 ) -> None:
     """Render channel power from `source` over the grid.
 
@@ -89,7 +91,9 @@ def render_power_heatmap(
         power_db = 10 * np.log10(grid)
 
     finite = power_db[np.isfinite(power_db)]
-    vmin, vmax = np.percentile(finite, [2, 98]) if finite.size else (None, None)
+    auto_vmin, auto_vmax = np.percentile(finite, [2, 98]) if finite.size else (None, None)
+    vmin = auto_vmin if vmin is None else vmin
+    vmax = auto_vmax if vmax is None else vmax
 
     configure_latex()
 
@@ -128,7 +132,8 @@ def render_power_heatmap(
             plt.close(fig)
             plt.rcParams['text.usetex'] = False
             render_power_heatmap(channel_matrix, situation, source=source,
-                                 save_path=save_path, title=title)
+                                 save_path=save_path, title=title,
+                                 vmin=vmin, vmax=vmax)
             return
         raise
 
