@@ -340,7 +340,7 @@ situations: List[Situation] = [
     },
     {
         "simulation_name": "Trento",
-        "calculate": True,
+        "calculate": False,
         "force_recompute": False,
         "width": 141,
         "height": 124,
