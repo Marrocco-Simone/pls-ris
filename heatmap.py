@@ -15,6 +15,7 @@ for thread_env_var in (
 import matplotlib.colors
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
 # * pip install PyQt6
 import PyQt6
 from typing import List, Tuple, Literal, Dict, TypedDict, TypeVar
@@ -1037,8 +1038,7 @@ class HeatmapGenerator(Heatmap):
         ax.yaxis.set_major_locator(plt.MultipleLocator(5))
         ax.xaxis.set_major_locator(plt.MultipleLocator(5))
         # Remove duplicate zero label from Y axis
-        yticks = ax.get_yticks()
-        ax.set_yticklabels(['' if t == 0 else f'{int(t)}' for t in yticks])
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda t, _: '' if t == 0 else f'{int(t)}'))
 
         try:
             plt.savefig(f"{results_folder_pdf}/{title}.pdf", dpi=300, format='pdf', bbox_inches='tight')
