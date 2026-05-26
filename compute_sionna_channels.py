@@ -49,6 +49,8 @@ class SionnaGlobals(TypedDict):
     diffuse_reflection: bool
     refraction: bool
     seed: int
+    samples_per_src: int
+    max_num_paths_per_src: int
 
 
 sionna_globals: SionnaGlobals = {
@@ -60,6 +62,8 @@ sionna_globals: SionnaGlobals = {
     'diffuse_reflection': False,
     'refraction': True,
     'seed': 42,
+    'samples_per_src': 100_000,
+    'max_num_paths_per_src': 100_000,
 }
 
 
@@ -89,6 +93,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--no_refraction', dest='refraction', action='store_false', help='Disable refraction')
     parser.set_defaults(refraction=None)
     parser.add_argument('--seed', type=int, help='Random seed for path solver')
+    parser.add_argument('--samples_per_src', type=int,
+                        help='Path solver Monte-Carlo samples per source (default 100k; lower if OOM)')
+    parser.add_argument('--max_num_paths_per_src', type=int,
+                        help='Path solver buffer capacity per source — dominant VRAM lever '
+                             '(default 100k; Sionna default is 1M; lower if OOM)')
     parser.add_argument('--gpu', action='store_true', help='Enable GPU acceleration (default: CPU)')
     parser.add_argument('--subsquare', type=str, default=None,
                         help='Limit computation to subsquare: x,y,width,height in real coordinates (e.g., 4,4,8,8)')
@@ -136,36 +145,96 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         sionna_globals['refraction'] = args.refraction
     if args.seed is not None:
         sionna_globals['seed'] = args.seed
+    if args.samples_per_src is not None:
+        sionna_globals['samples_per_src'] = args.samples_per_src
+    if args.max_num_paths_per_src is not None:
+        sionna_globals['max_num_paths_per_src'] = args.max_num_paths_per_src
 
 
-def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor, p_solver: PathSolver) -> np.ndarray:
-    """Compute channel matrix between transmitter and receiver."""
-    scene.tx_array = PlanarArray(
-        num_rows=tx.rows,
-        num_cols=tx.cols,
-        vertical_spacing=0.5,
-        horizontal_spacing=0.5,
-        pattern="iso",
-        polarization="V"
-    )
+MAX_TX_ANT_PER_CALL = 144
+MAX_RX_ANT_PER_CALL = 144
+SCENE_FREQUENCY_HZ = 3.5e9
+SPEED_OF_LIGHT = 299792458.0
 
+
+def _is_oom_exception(exc: BaseException) -> bool:
+    """Walk the __cause__/__context__ chain. Dr.Jit wraps OOMs in a generic
+    dr.while_loop() RuntimeError, so the underlying jit_malloc message lives
+    in the cause, not in str(exc) of the top-level exception."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        msg = str(exc)
+        if "jit_malloc" in msg or "out of memory" in msg.lower():
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _make_array_chunks(actor: Actor, max_per_call: int, lam: float):
+    """Split an actor's PlanarArray into sub-arrays of at most `max_per_call`
+    elements. Each sub-array is positioned at the centroid of the elements it
+    represents (offset from the actor's center along the array's local axis).
+
+    Local frame of a PlanarArray (Sionna RT): num_rows runs along local +z,
+    num_cols runs along local +y, normal is local +x. With yaw-only orientation
+    (pitch=roll=0 for our actors per sionna_utils), world axes are:
+      local +z → (0, 0, 1)
+      local +y → (-sin yaw, cos yaw, 0)
+
+    Splits along the longer axis. Returns a list of
+    (num_rows, num_cols, position_world) tuples.
+    """
+    n_total = actor.rows * actor.cols
+    if n_total <= max_per_call:
+        return [(actor.rows, actor.cols, list(actor.position))]
+
+    yaw = actor.orientation[0]
+    pos = np.array(actor.position, dtype=float)
+
+    if actor.rows >= actor.cols:
+        per_chunk_rows = max(1, max_per_call // actor.cols)
+        axis = np.array([0.0, 0.0, 1.0])
+        size = actor.rows
+        fixed_dim = actor.cols
+        split_along_rows = True
+    else:
+        per_chunk_cols = max(1, max_per_call // actor.rows)
+        axis = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
+        size = actor.cols
+        fixed_dim = actor.rows
+        split_along_rows = False
+        per_chunk_rows = per_chunk_cols  # alias for the loop below
+
+    chunks = []
+    for s in range(0, size, per_chunk_rows):
+        e = min(s + per_chunk_rows, size) - 1
+        chunk_len = e - s + 1
+        centroid_offset = ((s + e) / 2.0 - (size - 1) / 2.0) * 0.5 * lam
+        sub_pos = pos + centroid_offset * axis
+        if split_along_rows:
+            chunks.append((chunk_len, fixed_dim, sub_pos.tolist()))
+        else:
+            chunks.append((fixed_dim, chunk_len, sub_pos.tolist()))
+    return chunks
+
+
+def _run_path_solver_chunk(scene, p_solver: PathSolver, rx_name: str,
+                           num_rows: int, num_cols: int,
+                           rx_position, rx_orient) -> np.ndarray:
+    """Set the scene rx_array, add a Receiver, run the solver, return h_chunk
+    of shape (num_rows*num_cols, tx_ant), and clean up the receiver."""
     scene.rx_array = PlanarArray(
-        num_rows=rx.rows,
-        num_cols=rx.cols,
+        num_rows=num_rows,
+        num_cols=num_cols,
         vertical_spacing=0.5,
         horizontal_spacing=0.5,
         pattern="iso",
         polarization="V"
     )
-
-    tx_pos = [float(x) for x in tx.position]
-    tx_orient = [float(x) for x in tx.orientation]
-    rx_pos = [float(x) for x in rx.position]
-    rx_orient = [float(x) for x in rx.orientation]
-
-    tx_obj = Transmitter(tx.name, position=mi.Point3f(tx_pos), orientation=mi.Point3f(tx_orient))
-    rx_obj = Receiver(rx.name, position=mi.Point3f(rx_pos), orientation=mi.Point3f(rx_orient))
-    scene.add(tx_obj)
+    rx_obj = Receiver(rx_name,
+                      position=mi.Point3f([float(p) for p in rx_position]),
+                      orientation=mi.Point3f(rx_orient))
     scene.add(rx_obj)
 
     paths = p_solver(
@@ -176,21 +245,74 @@ def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor, p_solver: PathSo
         diffuse_reflection=sionna_globals['diffuse_reflection'],
         refraction=sionna_globals['refraction'],
         synthetic_array=False,
-        seed=sionna_globals['seed']
+        seed=sionna_globals['seed'],
+        samples_per_src=sionna_globals['samples_per_src'],
+        max_num_paths_per_src=sionna_globals['max_num_paths_per_src'],
     )
 
     a, tau = paths.cir(normalize_delays=True, out_type="numpy")
     h = np.sum(a, axis=-2)
-    h_numpy = np.squeeze(h)
-    # Ensure 2D output (rx_ant, tx_ant) - squeeze may not remove all dims if batch>1
+    h_chunk = np.squeeze(h)
+    if h_chunk.ndim == 1:
+        # squeeze collapsed rx_ant=1; restore (1, tx_ant)
+        h_chunk = h_chunk[np.newaxis, :]
+    elif h_chunk.ndim > 2:
+        h_chunk = h_chunk.reshape(h_chunk.shape[-2], h_chunk.shape[-1])
+
+    scene.remove(rx_name)
+    del paths, a, tau, h, rx_obj
+    return h_chunk
+
+
+def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor, p_solver: PathSolver) -> np.ndarray:
+    """Compute channel matrix between transmitter and receiver.
+
+    The path solver allocates buffers proportional to tx_ant × rx_ant ×
+    samples_per_src. For large arrays (24×24 RIS = 576 antennas) this blows
+    past 16 GB VRAM regardless of which side is large. We split both tx and
+    rx arrays into sub-arrays of at most MAX_*_ANT_PER_CALL elements,
+    position each sub-array at the centroid of its elements, run the solver
+    for each (tx_chunk, rx_chunk) pair, and assemble the full channel matrix.
+    """
+    lam = SPEED_OF_LIGHT / SCENE_FREQUENCY_HZ
+    tx_chunks = _make_array_chunks(tx, MAX_TX_ANT_PER_CALL, lam)
+    rx_chunks = _make_array_chunks(rx, MAX_RX_ANT_PER_CALL, lam)
+
+    tx_orient = [float(x) for x in tx.orientation]
+    rx_orient = [float(x) for x in rx.orientation]
+
+    cols_blocks: List[np.ndarray] = []
+    for tx_rows, tx_cols, tx_position in tx_chunks:
+        scene.tx_array = PlanarArray(
+            num_rows=tx_rows,
+            num_cols=tx_cols,
+            vertical_spacing=0.5,
+            horizontal_spacing=0.5,
+            pattern="iso",
+            polarization="V"
+        )
+        tx_obj = Transmitter(tx.name,
+                             position=mi.Point3f([float(p) for p in tx_position]),
+                             orientation=mi.Point3f(tx_orient))
+        scene.add(tx_obj)
+
+        rows_blocks: List[np.ndarray] = []
+        for rx_rows, rx_cols, rx_position in rx_chunks:
+            h_chunk = _run_path_solver_chunk(scene, p_solver, rx.name,
+                                             rx_rows, rx_cols, rx_position,
+                                             rx_orient)
+            rows_blocks.append(h_chunk)
+        h_for_tx_chunk = np.concatenate(rows_blocks, axis=0)
+        cols_blocks.append(h_for_tx_chunk)
+
+        scene.remove(tx.name)
+        del tx_obj
+
+    h_numpy = np.concatenate(cols_blocks, axis=1)
+
     if h_numpy.ndim > 2:
         print(f"Warning: Expected channel matrix to be 2D, but got shape {h_numpy.shape}. Attempting to reshape.")
         h_numpy = h_numpy.reshape(h_numpy.shape[-2], h_numpy.shape[-1])
-
-    scene.remove(tx.name)
-    scene.remove(rx.name)
-
-    del paths, a, tau, h, tx_obj, rx_obj
 
     return h_numpy
 
@@ -254,7 +376,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
 
     print(f"Loading scene: {scene_path}")
     scene = load_scene(scene_path)
-    scene.frequency = 3.5e9
+    scene.frequency = SCENE_FREQUENCY_HZ
     my_cam = Camera(position=mi.Point3f([situation['width']/2, situation['height']/2, 30]),
                    look_at=[situation['width']/2, situation['height']/2, 0])
     p_solver = PathSolver()
@@ -435,13 +557,16 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                 })
             except Exception as e:
                 import traceback
-                msg = str(e)
-                if "jit_malloc" in msg or "out of memory" in msg.lower():
+                if _is_oom_exception(e):
                     print(f"\n{'='*60}")
                     print(f"FATAL: Dr.Jit out of memory at {source_name}→Grid_{grid_x}_{grid_y}")
                     print(f"Source: {source_actor.name} at {source_point}, array={source_actor.rows}x{source_actor.cols}")
                     print(f"Dest: Grid_{grid_x}_{grid_y} at ({point['x']},{point['y']}), array={grid_actor.rows}x{grid_actor.cols}")
-                    print(f"Exception: {type(e).__name__}: {e}")
+                    print(f"Top-level exception: {type(e).__name__}: {e}")
+                    print(f"Underlying cause walked via __cause__/__context__")
+                    print(f"Hint: lower --max_num_paths_per_src (current {sionna_globals['max_num_paths_per_src']}) "
+                          f"or --samples_per_src (current {sionna_globals['samples_per_src']}), "
+                          f"or reduce MAX_*_ANT_PER_CALL (current {MAX_TX_ANT_PER_CALL}/{MAX_RX_ANT_PER_CALL})")
                     print(f"{'='*60}")
                     raise
                 channel_stats['total_failed'] += 1
