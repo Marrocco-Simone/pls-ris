@@ -1236,7 +1236,7 @@ def ber_heatmap_reflection_simulation(
 
         if parallel_processing:
             n_processes = min(cpu_count(), max_cpu_count)
-            chunksize = max(1, len(points_list) // (n_processes * 4))
+            chunksize = max(1, len(points_list) // (n_processes * 32))
             print(f"Using {n_processes} CPU cores (chunksize={chunksize}).")
             with Pool(processes=n_processes) as pool:
                 results = list(tqdm(
