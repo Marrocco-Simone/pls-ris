@@ -194,6 +194,65 @@ results_folder_data = ''
 max_cpu_count = 100
 parallel_processing = True
 
+
+_worker_ber_heatmap = None
+
+
+def _worker_init(bh):
+    global _worker_ber_heatmap
+    _worker_ber_heatmap = bh
+
+
+def _worker_process_point(point):
+    bh = _worker_ber_heatmap
+    res = process_point(bh, point)
+    if res is None:
+        return None
+    ber, snr, point_label = res
+    return point, ber, snr, point_label
+
+
+_chgen_transmitter = None
+_chgen_ris_points = None
+_chgen_buildings = None
+
+
+def _chgen_init(transmitter, ris_points, buildings):
+    global _chgen_transmitter, _chgen_ris_points, _chgen_buildings
+    _chgen_transmitter = transmitter
+    _chgen_ris_points = ris_points
+    _chgen_buildings = buildings
+
+
+def _chgen_compute_grid_channels(point):
+    """Compute all channels from source points to a single grid point."""
+    transmitter = _chgen_transmitter
+    ris_points = _chgen_ris_points
+    buildings = _chgen_buildings
+    K = globals['K']
+    N = globals['N']
+
+    channels: List[Tuple[Point, Point, ndarray]] = []
+    is_ris_dest = any(point['x'] == ris['x'] and point['y'] == ris['y'] for ris in ris_points)
+    dim_dest = N if is_ris_dest else K
+
+    distance = calculate_distance(transmitter, point)
+    if line_intersects_building(buildings, transmitter, point) or distance == np.inf:
+        channel = np.zeros((dim_dest, K))
+    else:
+        channel = calculate_mimo_channel_gain(distance, K, dim_dest)
+    channels.append((transmitter, point, channel))
+
+    for source_point in ris_points:
+        distance = calculate_distance(source_point, point)
+        if line_intersects_building(buildings, source_point, point) or distance == np.inf:
+            channel = np.zeros((dim_dest, N))
+        else:
+            channel = calculate_mimo_channel_gain(distance, N, dim_dest)
+        channels.append((source_point, point, channel))
+    return channels
+
+
 def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     """
     Load pre-computed Sionna channel matrix from file, or create a new random one.
@@ -333,36 +392,13 @@ def _create_random_channel_matrix(situation: Situation) -> ChannelMatrix:
                 if not is_special_point:
                     points.append(point)
 
-    def compute_grid_channels(point: Point):
-        """Compute all channels from source points to a single grid point."""
-        channels: List[Tuple[Point, Point, ndarray]] = []
-        is_ris_dest = any(point['x'] == ris['x'] and point['y'] == ris['y'] for ris in ris_points)
-        dim_dest = globals['N'] if is_ris_dest else globals['K']
-
-        distance = calculate_distance(transmitter, point)
-        dim_source = globals['K']
-        if line_intersects_building(buildings, transmitter, point) or distance == np.inf:
-            channel = np.zeros((dim_dest, dim_source))
-        else:
-            channel = calculate_mimo_channel_gain(distance, dim_source, dim_dest)
-        channels.append((transmitter, point, channel))
-    
-        for source_point in ris_points:
-            distance = calculate_distance(source_point, point)
-            dim_source = globals['N']
-
-            if line_intersects_building(buildings, source_point, point) or distance == np.inf:
-                channel = np.zeros((dim_dest, dim_source))
-            else:
-                channel = calculate_mimo_channel_gain(distance, dim_source, dim_dest)
-            channels.append((source_point, point, channel))
-        return channels
-
     n_processes = min(cpu_count(), max_cpu_count)
     print(f"Generating random channels from {len(ris_points)+1} sources to {len(points)} grid points using {n_processes} CPUs...")
-    with Pool(processes=n_processes) as pool:
+    with Pool(processes=n_processes,
+              initializer=_chgen_init,
+              initargs=(transmitter, ris_points, buildings)) as pool:
         results: List[List[Tuple[Point, Point, ndarray]]] = list(tqdm(
-            pool.imap(compute_grid_channels, points),
+            pool.imap(_chgen_compute_grid_channels, points),
             total=len(points),
             desc="Generating channels"
         ))
@@ -1235,27 +1271,24 @@ def ber_heatmap_reflection_simulation(
                 if og_point in ris_points: continue
                 points_list.append(point)
 
-        def multithread_fn(point: Point):
-            res = process_point(ber_heatmap, point)
-            if res == None: return None
-            ber, snr, point_label = res
-            return point, ber, snr, point_label
-
         if parallel_processing:
             n_processes = min(cpu_count(), max_cpu_count)
             chunksize = max(1, len(points_list) // (n_processes * 32))
             print(f"Using {n_processes} CPU cores (chunksize={chunksize}).")
-            with Pool(processes=n_processes) as pool:
+            with Pool(processes=n_processes,
+                      initializer=_worker_init,
+                      initargs=(ber_heatmap,)) as pool:
                 results = list(tqdm(
-                    pool.imap(multithread_fn, points_list, chunksize=chunksize),
+                    pool.imap(_worker_process_point, points_list, chunksize=chunksize),
                     total=len(points_list),
                     desc="Processing grid points"
                 ))
         else:
             print("Parallel processing is disabled. Processing grid points sequentially.")
+            _worker_init(ber_heatmap)
             results = []
             for point in tqdm(points_list, desc="Processing grid points"):
-                results.append(multithread_fn(point))
+                results.append(_worker_process_point(point))
 
         for res in results:
             if res == None: continue
