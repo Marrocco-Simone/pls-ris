@@ -7,18 +7,8 @@ from heatmap_situations import (
 )
 
 def calculate_signal_power_from_channel_using_ssk(K: int, H: np.ndarray, Pt_dbm = 0.0):
-    signal_power = 0.0
-    # just to make comparison more equal. But dont put this too high, otherwise it will take too long
-    n_sim = 10
-    for _ in range(n_sim):
-        index = np.random.randint(0, K)
-        x = np.zeros(K)
-        x[index] = 1
-        Pt_mw = 10**(Pt_dbm/10)
-        x = x * np.sqrt(Pt_mw)
-        signal_power += calculate_signal_power(H @ x) / n_sim
-
-    return signal_power
+    Pt_mw = 10 ** (Pt_dbm / 10)
+    return (Pt_mw / K) * np.linalg.norm(H, 'fro') ** 2
 
 def calculate_free_space_path_loss(d: float, lam = 0.08, k = 2) -> float:
     """
