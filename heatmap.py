@@ -1273,13 +1273,12 @@ def ber_heatmap_reflection_simulation(
 
         if parallel_processing:
             n_processes = min(cpu_count(), max_cpu_count)
-            chunksize = max(1, len(points_list) // (n_processes * 32))
-            print(f"Using {n_processes} CPU cores (chunksize={chunksize}).")
+            print(f"Using {n_processes} CPU cores.")
             with Pool(processes=n_processes,
                       initializer=_worker_init,
                       initargs=(ber_heatmap,)) as pool:
                 results = list(tqdm(
-                    pool.imap(_worker_process_point, points_list, chunksize=chunksize),
+                    pool.imap(_worker_process_point, points_list),
                     total=len(points_list),
                     desc="Processing grid points"
                 ))
