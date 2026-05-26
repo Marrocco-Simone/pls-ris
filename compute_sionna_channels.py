@@ -409,6 +409,8 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
 
         for source_actor, source_point in zip(source_actors, source_points):
             source_name = source_actor.name
+            if source_point['x'] == point['x'] and source_point['y'] == point['y']:
+                continue
             channel_stats['total_attempted'] += 1
             channel_stats['by_source'][source_name]['attempted'] += 1
 
@@ -433,6 +435,15 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                 })
             except Exception as e:
                 import traceback
+                msg = str(e)
+                if "jit_malloc" in msg or "out of memory" in msg.lower():
+                    print(f"\n{'='*60}")
+                    print(f"FATAL: Dr.Jit out of memory at {source_name}→Grid_{grid_x}_{grid_y}")
+                    print(f"Source: {source_actor.name} at {source_point}, array={source_actor.rows}x{source_actor.cols}")
+                    print(f"Dest: Grid_{grid_x}_{grid_y} at ({point['x']},{point['y']}), array={grid_actor.rows}x{grid_actor.cols}")
+                    print(f"Exception: {type(e).__name__}: {e}")
+                    print(f"{'='*60}")
+                    raise
                 channel_stats['total_failed'] += 1
                 channel_stats['by_source'][source_name]['failed'] += 1
 
