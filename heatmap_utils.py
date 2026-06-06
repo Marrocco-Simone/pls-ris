@@ -150,3 +150,6 @@ def is_point_inside_building(point: Point, buildings: List[Building]) -> bool:
             building['y'] <= point['y'] < building['y'] + building['height']):
             return True
     return False
+
+def get_normalize_factor(H: np.ndarray):
+    return 1 / np.max(np.abs(H))

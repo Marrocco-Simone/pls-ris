@@ -47,7 +47,8 @@ from heatmap_utils import (
     calculate_free_space_path_loss,
     calculate_mimo_channel_gain,
     line_intersects_building,
-    is_point_inside_building
+    is_point_inside_building,
+    get_normalize_factor
 )
 from heatmap_situations import (
     Building,
@@ -810,9 +811,6 @@ class HeatmapGenerator(Heatmap):
         Ps: Dict[str, ndarray] = {}
         chain_to_last_P: Dict[str, ndarray] = {}
         normalitation_factor_for_chain_to_last_P: Dict[str, float] = {}
-
-        def get_normalize_factor(H: ndarray):
-            return 1 / np.max(np.abs(H))
 
         def calculate_P(p_label):
             if p_label[0] != 'P': return
