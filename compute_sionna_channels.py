@@ -14,7 +14,7 @@ from sionna.rt import load_scene, PlanarArray, Transmitter, Receiver, Camera, Pa
 import time
 import gc
 import drjit as dr # pyright: ignore[reportMissingImports]
-from typing import Tuple, Dict, List, TypedDict, Optional
+from typing import Tuple, Dict, List, TypedDict
 from tqdm import tqdm
 from heatmap_situations import situations, Situation, Point, Building, ChannelMatrix
 from heatmap_utils import line_intersects_building, is_point_inside_building
@@ -99,30 +99,8 @@ def parse_args() -> argparse.Namespace:
                         help='Path solver buffer capacity per source — dominant VRAM lever '
                              '(default 100k; Sionna default is 1M; lower if OOM)')
     parser.add_argument('--gpu', action='store_true', help='Enable GPU acceleration (default: CPU)')
-    parser.add_argument('--subsquare', type=str, default=None,
-                        help='Limit computation to subsquare: x,y,width,height in real coordinates (e.g., 4,4,8,8)')
 
     return parser.parse_args()
-
-
-Subsquare = Tuple[float, float, float, float]
-
-
-def parse_subsquare(subsquare_str: Optional[str]) -> Optional[Subsquare]:
-    if subsquare_str is None:
-        return None
-    parts = subsquare_str.split(',')
-    if len(parts) != 4:
-        raise ValueError("subsquare must be x,y,width,height (e.g., 4,4,8,8)")
-    x, y, width, height = (float(p) for p in parts)
-    return (x, y, width, height)
-
-
-def is_point_in_subsquare(point: Point, subsquare: Optional[Subsquare]) -> bool:
-    if subsquare is None:
-        return True
-    x, y, width, height = subsquare
-    return x <= point['x'] < x + width and y <= point['y'] < y + height
 
 
 def update_globals_from_args(args: argparse.Namespace) -> None:
@@ -354,7 +332,7 @@ def load_checkpoint(checkpoint_path: str) -> Tuple[ChannelMatrix | None, set]:
 CHECKPOINT_INTERVAL = 500  # Save every N grid points
 
 
-def compute_channels_for_scenario(situation: Situation, output_dir: str, subsquare: Optional[Subsquare] = None) -> ChannelMatrix | None:
+def compute_channels_for_scenario(situation: Situation, output_dir: str) -> ChannelMatrix | None:
     """Compute all channel matrices for a single scenario."""
     global sionna_globals
     K = sionna_globals['K']
@@ -452,10 +430,9 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                           int(receiver['y'] / situation['resolution']), 
                           receiver))
     
-    # Then add all grid points (special points always included, regardless of subsquare)
+    # Then add all grid points (special points already added above)
     special_coords = {(p['x'], p['y']) for p in ris_points + receivers}
     skipped_inside_building = 0
-    skipped_outside_subsquare = 0
     for y in range(grid_height):
         for x in range(grid_width):
             point: Point = {
@@ -467,9 +444,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                 continue
             if (point['x'], point['y']) in special_coords:
                 continue
-            if not is_point_in_subsquare(point, subsquare):
-                skipped_outside_subsquare += 1
-                continue
             grid_points.append((x, y, point))
 
     source_actors: List[Actor] = [actor_T] + actors_P
@@ -478,8 +452,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     remaining_points = len(grid_points) - len(processed_indices)
     print(f"Processing {len(source_actors)} sources × {len(grid_points)} grid points = {len(source_actors) * len(grid_points)} channels")
     print(f"(Skipped {skipped_inside_building} points inside buildings)")
-    if subsquare is not None:
-        print(f"(Skipped {skipped_outside_subsquare} points outside subsquare {subsquare})")
     if processed_indices:
         print(f"(Resuming: {len(processed_indices)} already processed, {remaining_points} remaining)")
     print(f"Sources: {[sa.name for sa in source_actors]}")
@@ -725,9 +697,6 @@ def main():
     args = parse_args()
     update_globals_from_args(args)
 
-    # Parse subsquare parameter
-    subsquare = parse_subsquare(args.subsquare)
-
     # Compute output directory with parameters in name
     output_dir = (
         f"heatmap/channel_matrices_K{sionna_globals['K']}_N{sionna_globals['N']}"
@@ -747,7 +716,6 @@ def main():
     print(f"  diffuse_reflection: {sionna_globals['diffuse_reflection']}")
     print(f"  refraction: {sionna_globals['refraction']}")
     print(f"  seed: {sionna_globals['seed']}")
-    print(f"  subsquare: {subsquare if subsquare else 'None (full map)'}")
     print(f"  Output directory: {output_dir}")
     print(f"  File pattern: sionna_channels_<situation>_K{sionna_globals['K']}_N{sionna_globals['N']}_...npz")
     print("="*60)
@@ -770,7 +738,7 @@ def main():
             processed_scenarios.append(simulation_name)
             continue
 
-        channel_matrix = compute_channels_for_scenario(situation, output_dir, subsquare)
+        channel_matrix = compute_channels_for_scenario(situation, output_dir)
         if channel_matrix is not None:
             print(f"\n{'='*60}")
             print(f"Saving results for {simulation_name}...")
