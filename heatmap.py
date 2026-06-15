@@ -268,38 +268,47 @@ def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     simulation_name = situation['simulation_name']
     
     if globals['sionna_channels_path']:
+        sionna_path = globals['sionna_channels_path']
+        if not os.path.isdir(sionna_path):
+            raise FileNotFoundError(
+                f"Sionna channels path does not exist: {sionna_path}. "
+                f"Refusing to fall back to stochastic channel generation."
+            )
+
         # Look for Sionna channels in the specified path
         # The filename includes K, N, max_depth, los parameters
         # We search for any file matching the pattern for this situation
         pattern = os.path.join(
-            globals['sionna_channels_path'],
+            sionna_path,
             f'sionna_channels_{simulation_name}_K{globals["K"]}_N{globals["N"]}*.npz'
         )
         matching_files = glob.glob(pattern)
-        
-        if matching_files:
-            filepath = matching_files[0]  # Use the first match
-            try:
-                print(f"Loading Sionna channel matrix from {filepath}...")
-                data = np.load(filepath, allow_pickle=True)
-                channel_matrix: ChannelMatrix = data['channel_matrix'].item()
 
-                if (channel_matrix.metadata['K'] == globals['K'] and
-                    channel_matrix.metadata['N'] == globals['N'] and
-                    channel_matrix.metadata['resolution'] == situation['resolution']):
-                    print(f"✓ Loaded Sionna channels for '{simulation_name}'")
-                    _fill_missing_special_channels(channel_matrix, situation)
-                    return channel_matrix
-                else:
-                    print(f"⚠ Metadata mismatch for '{simulation_name}', generating random channels")
-                    print(f"   Expected: K={globals['K']}, N={globals['N']}, resolution={situation['resolution']}")
-                    print(f"   Found: K={channel_matrix.metadata['K']}, N={channel_matrix.metadata['N']}, resolution={channel_matrix.metadata['resolution']}")
-            except Exception as e:
-                print(f"⚠ Failed to load Sionna channels: {e}")
-                print("Generating random channels")
-        else:
-            print(f"⚠ No Sionna channel files found matching pattern: {pattern}")
-            print("Generating random channels")
+        if not matching_files:
+            raise FileNotFoundError(
+                f"No Sionna channel files found matching pattern: {pattern}. "
+                f"Refusing to fall back to stochastic channel generation."
+            )
+
+        filepath = matching_files[0]  # Use the first match
+        print(f"Loading Sionna channel matrix from {filepath}...")
+        data = np.load(filepath, allow_pickle=True)
+        channel_matrix: ChannelMatrix = data['channel_matrix'].item()
+
+        if not (channel_matrix.metadata['K'] == globals['K'] and
+                channel_matrix.metadata['N'] == globals['N'] and
+                channel_matrix.metadata['resolution'] == situation['resolution']):
+            raise ValueError(
+                f"Metadata mismatch for Sionna channels '{simulation_name}' in {filepath}. "
+                f"Expected: K={globals['K']}, N={globals['N']}, resolution={situation['resolution']}. "
+                f"Found: K={channel_matrix.metadata['K']}, N={channel_matrix.metadata['N']}, "
+                f"resolution={channel_matrix.metadata['resolution']}. "
+                f"Refusing to fall back to stochastic channel generation."
+            )
+
+        print(f"✓ Loaded Sionna channels for '{simulation_name}'")
+        _fill_missing_special_channels(channel_matrix, situation)
+        return channel_matrix
 
     print(f"Creating random channel matrix for '{simulation_name}'...")
     channel_matrix = _create_random_channel_matrix(situation)
@@ -307,42 +316,41 @@ def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     return channel_matrix
 
 def _fill_missing_special_channels(channel_matrix: ChannelMatrix, situation: Situation) -> None:
-    """Fill missing T→P, T→R, P→P, P→R channels with random generation.
+    """Verify all required T→P, T→R, P→P, P→R channels are present in the
+    loaded Sionna channel matrix, crashing if any are missing.
 
     Receivers are never signal sources in this system (DFS in HeatmapGenerator
     stops at R*), so R→* pairs are intentionally skipped.
     """
-    K = globals['K']
-    N = globals['N']
     transmitter = situation['transmitter']
     ris_points = situation['ris_points']
     receivers = situation['receivers']
     buildings = situation['buildings']
 
-    labeled = [('T', transmitter, K)]
+    labeled = [('T', transmitter)]
     for i, p in enumerate(ris_points):
-        labeled.append((f'P{i+1}', p, N))
+        labeled.append((f'P{i+1}', p))
     for i, r in enumerate(receivers):
-        labeled.append((f'R{i+1}', r, K))
+        labeled.append((f'R{i+1}', r))
 
-    filled = 0
-    for src_label, src_point, dim_src in labeled:
+    missing: List[str] = []
+    for src_label, src_point in labeled:
         if src_label[0] == 'R':
             continue
-        for dst_label, dst_point, dim_dst in labeled:
+        for dst_label, dst_point in labeled:
             if src_label == dst_label:
                 continue
             if line_intersects_building(buildings, src_point, dst_point):
                 continue
             if channel_matrix.has_channel(src_point, dst_point):
                 continue
-            distance = calculate_distance(src_point, dst_point)
-            channel = calculate_mimo_channel_gain(distance, dim_src, dim_dst)
-            channel_matrix.set(src_point, dst_point, channel)
-            filled += 1
-            print(f"  ⚠ Missing channel {src_label}→{dst_label} filled with random gain")
-    if filled:
-        print(f"✓ Filled {filled} missing special-point channel(s) with random generation")
+            missing.append(f'{src_label}→{dst_label}')
+
+    if missing:
+        raise ValueError(
+            f"Sionna channel matrix is missing required special-point channel(s): "
+            f"{', '.join(missing)}. Refusing to fall back to stochastic channel generation."
+        )
 
 
 def _create_random_channel_matrix(situation: Situation) -> ChannelMatrix:
