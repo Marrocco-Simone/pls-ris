@@ -17,11 +17,11 @@ def calculate_channel_power(H: np.ndarray) -> float:
     Channel power
     '''
     columns, rows = H.shape
-    power = 0
+    power = []
     for i in range(columns):
         h_i = H[i, :]
-        power += np.linalg.norm(h_i) ** 2
-    return power / columns
+        power.append(np.linalg.norm(h_i) ** 2)
+    return np.sum(power) / columns
 
 def calculate_signal_power(signal: np.ndarray) -> float:
     '''
