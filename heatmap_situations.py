@@ -383,4 +383,100 @@ situations: List[Situation] = [
             {'x': 12,'y': 11}
         ]
     },
+    {
+        "simulation_name": "Single Reflection v2 small",
+        "calculate": True,
+        "force_recompute": False,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.5,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
+            {'x': 8, 'y': 0, 'width': 1, 'height': 8},
+        ],
+        "transmitter": {'x': 3,'y': 3},
+        "ris_points": [
+            {'x': 8,'y': 10}
+        ],
+        "receivers": [
+            {'x': 18,'y': 11},
+            {'x': 14,'y': 5}
+        ],
+        "ris_orientations": [-45.0]
+    },
+    {
+        "simulation_name": "Single Reflection v3 small",
+        "calculate": True,
+        "force_recompute": False,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.5,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
+            {'x': 8, 'y': 0, 'width': 1, 'height': 8},
+            {'x': 9, 'y': 0, 'width': 11, 'height': 4},
+            {'x': 0, 'y': 0, 'width': 4, 'height': 10},
+            {'x': 7, 'y': 16, 'width': 12, 'height': 4},
+        ],
+        "transmitter": {'x': 6,'y': 3},
+        "ris_points": [
+            {'x': 8,'y': 10}
+        ],
+        "receivers": [
+            {'x': 18,'y': 11},
+            {'x': 14,'y': 5}
+        ],
+        "ris_orientations": [-45.0]
+    },
+    {
+        "simulation_name": "RISs in series, only final v2 small",
+        "calculate": True,
+        "force_recompute": False,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.5,
+        "buildings": [
+            {'x': 0, 'y': 10, 'width': 10, 'height': 10},
+            {'x': 10, 'y': 10, 'width': 4, 'height': 1},
+            {'x': 10, 'y': 4, 'width': 10, 'height': 1},
+        ],
+        "transmitter": {'x': 1, 'y': 1},
+        "ris_points": [
+            {'x': 0, 'y': 9},
+            {'x': 19, 'y': 5}
+        ],
+        "receivers": [
+            {'x': 16, 'y': 14},
+            {'x': 12, 'y': 18}
+        ],
+        "ris_orientations": [-30.0, 120.0]
+    },
+    {
+        "simulation_name": "RISs in parallel v2 small",
+        "calculate": True,
+        "force_recompute": False,
+        "width": 20,
+        "height": 20,
+        "resolution": 0.5,
+        "buildings": [
+            { 'x': 8, 'y': 0, 'width': 1, 'height': 7 },
+            { 'x': 12, 'y': 0, 'width': 1, 'height': 7 },
+            { 'x': 8, 'y': 11, 'width': 6, 'height': 1 },
+            { 'x': 8, 'y': 15, 'width': 5, 'height': 5 },
+        ],
+        "transmitter": {'x': 10, 'y': 1},
+        "ris_points": [
+            {'x': 10, 'y': 10},
+            {'x': 2, 'y': 2},
+            {'x': 18, 'y': 18},
+            {'x': 2, 'y': 18},
+            {'x': 18, 'y': 3},
+        ],
+        "receivers": [
+            {'x': 10, 'y': 12},
+            {'x': 5, 'y': 13},
+            {'x': 15, 'y': 7},
+        ],
+        "ris_orientations": [-45.0, 60.0, -135.0, -45.0, 120.0]
+    },
 ]
