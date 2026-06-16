@@ -15,3 +15,5 @@ Cargo.lock
 !README.md
 visualize_scenarios
 *.synctex.gz
+.DS_Store
+._.DS_Store
