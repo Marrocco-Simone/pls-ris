@@ -214,6 +214,14 @@ def _worker_process_point(point):
     return point, ber, snr, point_label
 
 
+def _worker_precompute_symbol(n):
+    bh = _worker_ber_heatmap
+    unique_seed = (int(time.time() * 1000000) % (2**32) + os.getpid() * 1000 + n) % (2**32)
+    np.random.seed(unique_seed)
+    _, chain_to_last_P, norm_factors = bh.get_new_RIS_configurations()
+    return chain_to_last_P, norm_factors
+
+
 _chgen_transmitter = None
 _chgen_ris_points = None
 _chgen_buildings = None
@@ -883,10 +891,23 @@ class HeatmapGenerator(Heatmap):
         """
         per_symbol_chain: List[Dict[str, ndarray]] = []
         per_symbol_norm: List[Dict[str, float]] = []
-        for _ in tqdm(range(num_symbols), desc="Pre-computing RIS configurations"):
-            _, chain_to_last_P, norm_factors = self.get_new_RIS_configurations()
-            per_symbol_chain.append(chain_to_last_P)
-            per_symbol_norm.append(norm_factors)
+        if parallel_processing:
+            n_processes = min(cpu_count(), max_cpu_count)
+            print(f"Pre-computing RIS configurations using {n_processes} CPU cores.")
+            with Pool(processes=n_processes,
+                      initializer=_worker_init,
+                      initargs=(self,)) as pool:
+                for chain_to_last_P, norm_factors in tqdm(
+                        pool.imap(_worker_precompute_symbol, range(num_symbols)),
+                        total=num_symbols,
+                        desc="Pre-computing RIS configurations"):
+                    per_symbol_chain.append(chain_to_last_P)
+                    per_symbol_norm.append(norm_factors)
+        else:
+            for _ in tqdm(range(num_symbols), desc="Pre-computing RIS configurations"):
+                _, chain_to_last_P, norm_factors = self.get_new_RIS_configurations()
+                per_symbol_chain.append(chain_to_last_P)
+                per_symbol_norm.append(norm_factors)
 
         p_labels = sorted({lbl for d in per_symbol_chain for lbl in d.keys()})
         self.chain_to_last_P_stack: Dict[str, ndarray] = {}
