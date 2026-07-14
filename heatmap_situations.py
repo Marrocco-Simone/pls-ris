@@ -118,48 +118,24 @@ situations: List[Situation] = [
     },
     {
         "simulation_name": "Single Reflection v2",
-        "calculate": False,
-        "force_recompute": False,
+        "calculate": True,
+        "force_recompute": True,
         "width": 20,
         "height": 20,
         "resolution": 0.05,
         "buildings": [
             {'x': 0, 'y': 10, 'width': 7, 'height': 10},
-            {'x': 8, 'y': 0, 'width': 1, 'height': 8},
-        ],
-        "transmitter": {'x': 3,'y': 3},
-        "ris_points": [
-            {'x': 8,'y': 10}      
-        ],
-        "receivers": [
-            {'x': 18,'y': 11},
-            {'x': 14,'y': 5}
-        ],
-        "ris_orientations": [-45.0]
-    },
-        {
-        "simulation_name": "Single Reflection v3",
-        "calculate": False,
-        "force_recompute": False,
-        "width": 20,
-        "height": 20,
-        "resolution": 0.05,
-        "buildings": [
-            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
-            {'x': 8, 'y': 0, 'width': 1, 'height': 8},
-            {'x': 9, 'y': 0, 'width': 11, 'height': 4},
-            {'x': 0, 'y': 0, 'width': 4, 'height': 10},
-            {'x': 7, 'y': 16, 'width': 12, 'height': 4},
+            {'x': 8, 'y': 0, 'width': 12, 'height': 8},
         ],
         "transmitter": {'x': 6,'y': 3},
         "ris_points": [
-            {'x': 8,'y': 10}      
+            {'x': 7,'y': 9.5}
         ],
         "receivers": [
-            {'x': 18,'y': 11},
-            {'x': 14,'y': 5}
+            {'x': 16,'y': 11},
+            {'x': 14,'y': 15}
         ],
-        "ris_orientations": [-45.0]
+        "ris_orientations": [-30.0]
     },
     {
         "simulation_name": "RISs in series, only final",
@@ -184,7 +160,7 @@ situations: List[Situation] = [
     },
         {
         "simulation_name": "RISs in series, only final v2",
-        "calculate": False,
+        "calculate": True,
         "force_recompute": False,
         "width": 20,
         "height": 20,
@@ -262,8 +238,8 @@ situations: List[Situation] = [
     },
         {
         "simulation_name": "RISs in parallel v2",
-        "calculate": False,
-        "force_recompute": False,
+        "calculate": True,
+        "force_recompute": True,
         "width": 20,
         "height": 20,
         "resolution": 0.05,
@@ -275,7 +251,7 @@ situations: List[Situation] = [
         ],
         "transmitter": {'x': 10, 'y': 1},
         "ris_points": [
-            {'x': 10, 'y': 10},
+            {'x': 10, 'y': 10.5},
             {'x': 2, 'y': 2},
             {'x': 18, 'y': 18},
             {'x': 2, 'y': 18},
@@ -286,7 +262,7 @@ situations: List[Situation] = [
             {'x': 5, 'y': 13},
             {'x': 15, 'y': 7},
         ],
-        "ris_orientations": [-45.0, 60.0, -135.0, -45.0, 120.0]
+        "ris_orientations": [-90.0, 60.0, -135.0, -45.0, 120.0]
     },
     {
         "simulation_name": "Single Reflection - More Resolution",
@@ -307,8 +283,6 @@ situations: List[Situation] = [
             {'x': 16,'y': 11},
             {'x': 10,'y': 18}
         ],
-        # todo remove
-        "ris_orientations": [-30.0]
     },
     {
         "simulation_name": "Single Reflection - Rich Multipath",
@@ -386,47 +360,23 @@ situations: List[Situation] = [
     {
         "simulation_name": "Single Reflection v2 small",
         "calculate": True,
-        "force_recompute": False,
+        "force_recompute": True,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
         "buildings": [
             {'x': 0, 'y': 10, 'width': 7, 'height': 10},
-            {'x': 8, 'y': 0, 'width': 1, 'height': 8},
-        ],
-        "transmitter": {'x': 3,'y': 3},
-        "ris_points": [
-            {'x': 8,'y': 10}
-        ],
-        "receivers": [
-            {'x': 18,'y': 11},
-            {'x': 14,'y': 5}
-        ],
-        "ris_orientations": [-45.0]
-    },
-    {
-        "simulation_name": "Single Reflection v3 small",
-        "calculate": True,
-        "force_recompute": False,
-        "width": 20,
-        "height": 20,
-        "resolution": 0.5,
-        "buildings": [
-            {'x': 0, 'y': 10, 'width': 7, 'height': 10},
-            {'x': 8, 'y': 0, 'width': 1, 'height': 8},
-            {'x': 9, 'y': 0, 'width': 11, 'height': 4},
-            {'x': 0, 'y': 0, 'width': 4, 'height': 10},
-            {'x': 7, 'y': 16, 'width': 12, 'height': 4},
+            {'x': 8, 'y': 0, 'width': 12, 'height': 8},
         ],
         "transmitter": {'x': 6,'y': 3},
         "ris_points": [
-            {'x': 8,'y': 10}
+            {'x': 7,'y': 9.5}
         ],
         "receivers": [
-            {'x': 18,'y': 11},
-            {'x': 14,'y': 5}
+            {'x': 16,'y': 11},
+            {'x': 14,'y': 15}
         ],
-        "ris_orientations": [-45.0]
+        "ris_orientations": [-30.0]
     },
     {
         "simulation_name": "RISs in series, only final v2 small",
@@ -454,7 +404,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "RISs in parallel v2 small",
         "calculate": True,
-        "force_recompute": False,
+        "force_recompute": True,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
@@ -466,7 +416,7 @@ situations: List[Situation] = [
         ],
         "transmitter": {'x': 10, 'y': 1},
         "ris_points": [
-            {'x': 10, 'y': 10},
+            {'x': 10, 'y': 10.5},
             {'x': 2, 'y': 2},
             {'x': 18, 'y': 18},
             {'x': 2, 'y': 18},
@@ -477,6 +427,6 @@ situations: List[Situation] = [
             {'x': 5, 'y': 13},
             {'x': 15, 'y': 7},
         ],
-        "ris_orientations": [-45.0, 60.0, -135.0, -45.0, 120.0]
+        "ris_orientations": [-90.0, 60.0, -135.0, -45.0, 120.0]
     },
 ]
