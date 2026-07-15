@@ -2,17 +2,18 @@
 
 source .venv/bin/activate
 
-# ---- N = 36 ----
-python compute_sionna_channels.py --K 4 --N 36 --max_depth 1 --los
-python heatmap.py --K 4 --N 36 --Pt_dbm 30 --sionna_channels_path heatmap/channel_matrices_K4_N36_depth1_losTrue
-python compute_sionna_channels.py --K 4 --N 36 --max_depth 3 --los
-python heatmap.py --K 4 --N 36 --Pt_dbm 30 --sionna_channels_path heatmap/channel_matrices_K4_N36_depth3_losTrue
-python compute_sionna_channels.py --K 4 --N 36 --max_depth 5 --los
-python heatmap.py --K 4 --N 36 --Pt_dbm 30 --sionna_channels_path heatmap/channel_matrices_K4_N36_depth5_losTrue
-python heatmap.py --K 4 --N 36 --Pt_dbm 30
+# todo when finished with all those with recalculate true, put these back
+# # ---- N = 36 ----
+# python compute_sionna_channels.py --K 4 --N 36 --max_depth 1 --los
+# python heatmap.py --K 4 --N 36 --Pt_dbm 30 --sionna_channels_path heatmap/channel_matrices_K4_N36_depth1_losTrue
+# python compute_sionna_channels.py --K 4 --N 36 --max_depth 3 --los
+# python heatmap.py --K 4 --N 36 --Pt_dbm 30 --sionna_channels_path heatmap/channel_matrices_K4_N36_depth3_losTrue
+# python compute_sionna_channels.py --K 4 --N 36 --max_depth 5 --los
+# python heatmap.py --K 4 --N 36 --Pt_dbm 30 --sionna_channels_path heatmap/channel_matrices_K4_N36_depth5_losTrue
+# python heatmap.py --K 4 --N 36 --Pt_dbm 30
 
-# ---- Figures ----
-python full_ris_sweep.py --K 4 --Pt_dbm 30 --N 36 144 324 576 1296 --depths 1 3 5
+# # ---- Figures ----
+# python full_ris_sweep.py --K 4 --Pt_dbm 30 --N 36 144 324 576 1296 --depths 1 3 5
 
 # ---- N = 144 ----
 python compute_sionna_channels.py --K 4 --N 144 --max_depth 1 --los
