@@ -78,16 +78,24 @@ def choose_a_in_null_space(
     rng: np.random.Generator | None = None,
 ) -> np.ndarray:
     """Pick null-space coefficients `a` so that p = U a respects the diagonalization
-    constraint. `random` draws Gaussian (PLS-friendly). `max_gain_fair` picks the
-    `a` that maximizes min_j ||G_j diag(p) H||_F^2 across the receivers in Gs —
-    deterministic, destroys multiplicative randomness, useful only for best-case
-    SNR characterization."""
+    constraint. `random` draws Gaussian (PLS-friendly). `max_gain` picks the `a`
+    that maximizes sum_j ||G_j diag(p) H||_F^2 (top eigenvector of the projected
+    total-power form). `max_gain_fair` picks the `a` that maximizes
+    min_j ||G_j diag(p) H||_F^2 across the receivers in Gs. Both optimized methods
+    are deterministic, destroy multiplicative randomness, and are useful only for
+    best-case SNR characterization (Erika Scaltrito's thesis sec. 3.2.1)."""
     d = null_space_basis.shape[1]
 
     if method == "random":
         if rng is None:
             return np.random.normal(0, 1, (d,)) + 1j * np.random.normal(0, 1, (d,))
         return rng.normal(0, 1, (d,)) + 1j * rng.normal(0, 1, (d,))
+
+    if method == "max_gain":
+        A = calculate_A_total_power_multiple(K, null_space_basis.shape[0], Gs, H)
+        M = null_space_basis.conj().T @ A @ null_space_basis
+        vals, vecs = np.linalg.eigh(M)
+        return vecs[:, np.argmax(vals)]
 
     if method == "max_gain_fair":
         if d == 1:

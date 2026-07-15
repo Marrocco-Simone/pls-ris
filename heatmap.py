@@ -33,6 +33,8 @@ from diagonalization import (
   verify_matrix_is_diagonal,
   print_effective_channel,
 )
+from quantization import quantize_phases, quantize_and_repair
+from csi_utils import add_csi_noise
 from ber import (
     simulate_ssk_transmission_reflection,
     simulate_ssk_transmission_direct,
@@ -60,6 +62,21 @@ from heatmap_situations import (
 )
 from sionna_channel_power_heatmap import render_power_heatmap
 from sionna_utils import cos_incidence, calculate_orientation, resolve_ris_yaw
+
+
+def apply_phase_quantization(P: ndarray, Gs: List[ndarray], H: ndarray) -> ndarray:
+    """Apply the --phase_bits/--quant_mode hardware constraint to a freshly
+    computed reflection matrix. With no receivers there are no
+    diagonalization constraints to repair, so the config is only rounded."""
+    bits = globals['phase_bits']
+    if bits is None:
+        return P
+    p = np.diag(P)
+    if globals['quant_mode'] == 'repair' and len(Gs) > 0:
+        p_q = quantize_and_repair(p, bits, globals['K'], Gs, H, globals['eta'])
+    else:
+        p_q = quantize_phases(p, bits)
+    return np.diag(p_q)
 
 
 def ris_leg_atten(ris_point: Point, other_point: Point, ris_yaw: float) -> float:
@@ -97,13 +114,32 @@ def parse_args() -> argparse.Namespace:
                              'toggle; equivalent to removing ris_orientations from '
                              'every situation but without editing the file.')
     parser.set_defaults(disable_angle_attenuation=None)
-    parser.add_argument('--beamforming', type=str, choices=['random', 'max_gain_fair'],
+    parser.add_argument('--beamforming', type=str,
+                        choices=['random', 'max_gain', 'max_gain_fair'],
                         default=None,
                         help='How to pick the null-space coefficient vector a. '
                              '"random" (default) draws a Gaussian per symbol (PLS-friendly). '
-                             '"max_gain_fair" picks the deterministic a maximizing the minimum '
-                             'per-receiver gain (Erika Scaltrito\'s thesis sec. 3.2.1); '
+                             '"max_gain" maximizes the summed per-receiver gain, '
+                             '"max_gain_fair" the minimum per-receiver gain '
+                             '(Erika Scaltrito\'s thesis sec. 3.2.1); both are deterministic: '
                              'best-case SNR, no PLS guarantee.')
+    parser.add_argument('--csi_snr_db', type=float, default=None,
+                        help='Simulate imperfect CSI: the controller computes P from '
+                             'channel estimates corrupted by Gaussian error at this '
+                             'CSI SNR in dB (one estimation realization per run, i.e. '
+                             'one coherence block); the grid evaluation always uses '
+                             'the true channels. Default: perfect CSI.')
+    parser.add_argument('--phase_bits', type=int, default=None,
+                        help='Quantize each RIS phase to a 2^bits codebook '
+                             '(default: continuous phases).')
+    parser.add_argument('--quant_mode', type=str, choices=['round', 'repair'],
+                        default=None,
+                        help='With --phase_bits: "round" (default) snaps the optimized '
+                             'phases to the codebook (introduces off-diagonal leakage); '
+                             '"repair" keeps the rounded phases and re-solves the real '
+                             'per-element amplitudes inside the null space (exact '
+                             'diagonalization, needs amplitude control and '
+                             'N > 2*J*K*(K-1); see phase_quantization.py).')
     parser.add_argument('--render_power_pdfs', dest='render_power_pdfs',
                         action='store_true', default=None,
                         help='Also render the regenerable per-source "Power from" and '
@@ -137,6 +173,12 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         globals['disable_angle_attenuation'] = args.disable_angle_attenuation
     if args.beamforming is not None:
         globals['beamforming'] = args.beamforming
+    if args.csi_snr_db is not None:
+        globals['csi_snr_db'] = args.csi_snr_db
+    if args.phase_bits is not None:
+        globals['phase_bits'] = args.phase_bits
+    if args.quant_mode is not None:
+        globals['quant_mode'] = args.quant_mode
     if args.render_power_pdfs is not None:
         globals['render_power_pdfs'] = args.render_power_pdfs
 
@@ -160,12 +202,16 @@ def compute_results_folders() -> Tuple[str, str, str]:
     """Compute results folder paths based on current globals."""
     prefix = "sionna" if globals['sionna_channels_path'] else "stochastic"
     bf_tag = '' if globals['beamforming'] == 'random' else f'_bf_{globals["beamforming"]}'
+    csi_tag = ('' if globals['csi_snr_db'] is None
+               else f'_csi{int(globals["csi_snr_db"])}dB')
+    quant_tag = ('' if globals['phase_bits'] is None
+                 else f'_q{globals["phase_bits"]}{globals["quant_mode"]}')
     sionna_tag = _extract_sionna_tag(globals['sionna_channels_path'])
     results_folder = (
         f'./heatmap/{prefix}_K{globals["K"]}_N{globals["N"]}{sionna_tag}_symbols{globals["num_symbols"]}_eta{int(globals["eta"]*100)}'
         f'_Pt{int(globals["Pt_dbm"])}dBm'
         f'{"_noise_floor" if globals["use_noise_floor"] else f"_fixed_snr{globals["snr_db"]}dB"}'
-        f'{bf_tag}'
+        f'{bf_tag}{csi_tag}{quant_tag}'
     )
     results_folder_pdf = results_folder + '/pdf'
     results_folder_data = results_folder + '/data'
@@ -181,7 +227,10 @@ class Globals(TypedDict):
     snr_db: int
     sionna_channels_path: str | None
     disable_angle_attenuation: bool
-    beamforming: Literal['random', 'max_gain_fair']
+    beamforming: Literal['random', 'max_gain', 'max_gain_fair']
+    csi_snr_db: float | None
+    phase_bits: int | None
+    quant_mode: Literal['round', 'repair']
     render_power_pdfs: bool
 
 globals: Globals = {
@@ -195,6 +244,9 @@ globals: Globals = {
     'sionna_channels_path': None,
     'disable_angle_attenuation': False,
     'beamforming': 'random',
+    'csi_snr_db': None,
+    'phase_bits': None,
+    'quant_mode': 'round',
     'render_power_pdfs': False,
 }
 
@@ -703,6 +755,7 @@ class HeatmapGenerator(Heatmap):
         calculate_next_node_dfs("T")
 
         self.chain_attens: Dict[str, float] = self._compute_chain_attenuations()
+        self._prepare_csi_estimates()
 
         # todo remove
         # self.log_graphs()
@@ -835,6 +888,42 @@ class HeatmapGenerator(Heatmap):
             result[p_label] = atten
         return result
 
+    def _prepare_csi_estimates(self) -> None:
+        """Draw the run's single imperfect-CSI realization (globals['csi_snr_db']).
+
+        The controller estimates the channels once per coherence block and
+        every per-symbol RIS configuration is computed from that same noisy
+        estimate. The effective channels evaluated at the grid points always
+        use the true channels. Perfect CSI (csi_snr_db None) keeps everything
+        None so the existing code path is untouched.
+        """
+        snr_db = globals['csi_snr_db']
+        self.csi_H: Dict[str, ndarray] | None = None
+        self.csi_G: Dict[str, Dict[str, ndarray]] | None = None
+        self.csi_C: Dict[Tuple[str, str], ndarray] | None = None
+        if snr_db is None:
+            return
+
+        self.csi_H, self.csi_G, self.csi_C = {}, {}, {}
+        for p_label in self.points:
+            if p_label[0] != 'P':
+                continue
+            H = self.channel_graph['T'].get(p_label)
+            if H is not None:
+                self.csi_H[p_label] = add_csi_noise(H, snr_db)
+            r_labels = [r for r in self.points
+                        if r[0] == 'R' and self.distance_graph[p_label][r] != np.inf
+                        and r in self.channel_graph.get(p_label, {})]
+            self.csi_G[p_label] = {r: add_csi_noise(self.channel_graph[p_label][r], snr_db)
+                                   for r in r_labels}
+
+        for a_label, edges in self.channel_graph.items():
+            if a_label[0] != 'P':
+                continue
+            for b_label, C in edges.items():
+                if b_label[0] == 'P':
+                    self.csi_C[(a_label, b_label)] = add_csi_noise(C, snr_db)
+
     def get_new_RIS_configurations(self):
         Ps: Dict[str, ndarray] = {}
         chain_to_last_P: Dict[str, ndarray] = {}
@@ -853,15 +942,25 @@ class HeatmapGenerator(Heatmap):
                 connected_receivers.append(r_label)
                 connected_receivers_channel_gain.append(self.channel_graph[p_label][r_label])
 
+            # The controller computes P from its CSI (estimated channels when
+            # a csi_mode is active); chain_to_last_P keeps the true channels.
+            if self.csi_G is not None:
+                estimated_Gs = [self.csi_G[p_label][r_label] for r_label in connected_receivers]
+            else:
+                estimated_Gs = connected_receivers_channel_gain
+
             if self.parent_tree[p_label] == 'T':
                 H = self.channel_graph['T'][p_label]
-                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), connected_receivers_channel_gain, H, globals['eta'], method=globals['beamforming'])
+                H_est = self.csi_H[p_label] if self.csi_H is not None else H
+                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), estimated_Gs, H_est, globals['eta'], method=globals['beamforming'])
+                P = apply_phase_quantization(P, estimated_Gs, H_est)
                 Ps[p_label] = P
                 chain_to_last_P[p_label] = P @ H
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)
             else:
                 P_chain: List[ndarray] = []
                 C_chain: List[ndarray] = []
+                C_chain_est: List[ndarray] = []
                 prev_label = p_label
                 curr_label = self.parent_tree[p_label]
                 while curr_label != 'T':
@@ -871,14 +970,20 @@ class HeatmapGenerator(Heatmap):
                     calculate_P(curr_label)
                     P = Ps[curr_label]
                     C = self.channel_graph[prev_label][curr_label]
+                    C_est = (self.csi_C.get((prev_label, curr_label), C)
+                             if self.csi_C is not None else C)
                     P_chain.insert(0, P)
                     C_chain.insert(0, C)
+                    C_chain_est.insert(0, C_est)
                     prev_label = curr_label
                     curr_label = self.parent_tree[curr_label]
                 H = self.channel_graph['T'][prev_label]
+                H_est = self.csi_H.get(prev_label, H) if self.csi_H is not None else H
                 P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
-                modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_receivers_channel_gain]
-                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), modified_Gs, H, globals['eta'], method=globals['beamforming'])
+                P_prev_est = unify_ris_reflection_matrices(P_chain, C_chain_est)
+                modified_Gs = [G @ P_prev_est @ C_chain_est[-1] for G in estimated_Gs]
+                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), modified_Gs, H_est, globals['eta'], method=globals['beamforming'])
+                P = apply_phase_quantization(P, modified_Gs, H_est)
                 Ps[p_label] = P
                 chain_to_last_P[p_label] = P_prev @ C_chain[-1] @ P @ H
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)
@@ -1106,8 +1211,8 @@ class HeatmapGenerator(Heatmap):
         plt.xticks(fontsize = fontsize)
         plt.yticks(fontsize = fontsize)
         ax = plt.gca()
-        ax.yaxis.set_major_locator(plt.MultipleLocator(5))
         ax.xaxis.set_major_locator(plt.MultipleLocator(5))
+        ax.yaxis.set_major_locator(plt.MultipleLocator(5))
         # Remove duplicate zero label from Y axis
         ax.yaxis.set_major_formatter(FuncFormatter(lambda t, _: '' if t == 0 else f'{int(t)}'))
 
