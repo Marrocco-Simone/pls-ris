@@ -733,7 +733,7 @@ def main():
             f"sionna_channels_{simulation_name}_K{sionna_globals['K']}_N{sionna_globals['N']}"
             f"_depth{sionna_globals['max_depth']}_los{sionna_globals['los']}.npz"
         )
-        if os.path.exists(individual_file):
+        if os.path.exists(individual_file) and not situation['force_recompute']:
             print(f"\nSkipping {simulation_name} (file already exists: {individual_file})")
             processed_scenarios.append(simulation_name)
             continue
