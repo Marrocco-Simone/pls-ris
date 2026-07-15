@@ -34,7 +34,9 @@ from diagonalization import (
 # ──────────────────────────────────────────────────────────────────────
 def configure_heatmap_runtime(K=4, N=36, num_symbols=500, Pt_dbm=60.0,
                               eta=0.9, use_noise_floor=True,
-                              snr_db=10, output_dir=None):
+                              snr_db=10, output_dir=None,
+                              beamforming='random',
+                              disable_angle_attenuation=False):
     """Set the hm.globals/results_folder_* that HeatmapGenerator.__init__
     and process_point read. Returns the chosen output dir."""
     hm.globals['K'] = K
@@ -44,6 +46,8 @@ def configure_heatmap_runtime(K=4, N=36, num_symbols=500, Pt_dbm=60.0,
     hm.globals['Pt_dbm'] = Pt_dbm
     hm.globals['eta'] = eta
     hm.globals['snr_db'] = snr_db
+    hm.globals['beamforming'] = beamforming
+    hm.globals['disable_angle_attenuation'] = disable_angle_attenuation
     if output_dir is None:
         output_dir = tempfile.mkdtemp(prefix='chain_analysis_run_')
     hm.results_folder = output_dir

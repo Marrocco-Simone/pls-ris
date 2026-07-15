@@ -55,6 +55,12 @@ def parse_args():
     p.add_argument('--no_compare_orientations', action='store_true',
                    help='Skip the orientation-on-vs-off overlay (runs each scenario '
                         'once instead of twice)')
+    p.add_argument('--beamforming', choices=['random', 'max_gain_fair'],
+                   default='random',
+                   help='Null-space coefficient choice. "random" (default) draws '
+                        'Gaussian a per symbol. "max_gain_fair" picks the deterministic '
+                        'a maximizing min per-receiver gain (Erika thesis sec. 3.2.1). '
+                        'Run twice with both values to compare regimes.')
     return p.parse_args()
 
 
@@ -79,7 +85,7 @@ def main():
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     configure_heatmap_runtime(K=args.K, N=args.N, num_symbols=args.num_symbols,
-                              Pt_dbm=args.Pt_dbm)
+                              Pt_dbm=args.Pt_dbm, beamforming=args.beamforming)
 
     targets = [s for s in situations if s.get('calculate', False)]
     print(f'Sweeping Rice ratio for: {[s["simulation_name"] for s in targets]}')
@@ -177,7 +183,8 @@ def main():
     plt.rcParams['text.usetex'] = False
     cfg_tag = (f'K={args.K}, N={args.N}, Pt={args.Pt_dbm:.0f} dBm, '
                f'num_symbols={args.num_symbols}, trials={args.trials}, '
-               f'total_power={args.total_power}')
+               f'total_power={args.total_power}, beamforming={args.beamforming}')
+    bf_suffix = '' if args.beamforming == 'random' else f'__{args.beamforming}'
 
     for sname, by_mode in records.items():
         if not by_mode or not any(by_mode.values()):
@@ -237,7 +244,7 @@ def main():
         ax_diag.set_ylabel('|α|'); ax_diag.set_yscale('log'); ax_diag.legend(fontsize=7)
 
         plt.tight_layout()
-        stem = sname.replace(" ", "_")
+        stem = sname.replace(" ", "_") + bf_suffix
         for ext in ('pdf', 'png'):
             outfile = out_dir / f'{stem}.{ext}'
             plt.savefig(outfile, format=ext, bbox_inches='tight', dpi=140)
@@ -286,7 +293,7 @@ def main():
                    bbox_to_anchor=(0.5, -0.02), ncol=min(len(scen_names), 3), fontsize=9)
         plt.tight_layout(rect=(0, 0.04, 1, 0.96))
         for ext in ('pdf', 'png'):
-            outfile = out_dir / f'correlations.{ext}'
+            outfile = out_dir / f'correlations{bf_suffix}.{ext}'
             plt.savefig(outfile, format=ext, bbox_inches='tight', dpi=140)
             print(f'Saved {outfile}')
         plt.close(fig)
