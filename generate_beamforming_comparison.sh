@@ -18,7 +18,7 @@ N=144
 DEPTH=5
 PT=30
 
-# python compute_sionna_channels.py --K $K --N $N --max_depth $DEPTH
+python compute_sionna_channels.py --K $K --N $N --max_depth $DEPTH
 CH=heatmap/channel_matrices_K${K}_N${N}_depth${DEPTH}_losTrue
 
 python heatmap.py --K $K --N $N --Pt_dbm $PT --sionna_channels_path $CH
