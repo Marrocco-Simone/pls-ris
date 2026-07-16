@@ -103,6 +103,11 @@ def parse_args() -> argparse.Namespace:
                              '"max_gain_fair" picks the deterministic a maximizing the minimum '
                              'per-receiver gain (Erika Scaltrito\'s thesis sec. 3.2.1); '
                              'best-case SNR, no PLS guarantee.')
+    parser.add_argument('--render_power_pdfs', dest='render_power_pdfs',
+                        action='store_true', default=None,
+                        help='Also render the regenerable per-source "Power from" and '
+                             '"GP from" heatmap PDFs (these are cleaned by '
+                             'cleanup_power_pdfs.py). Disabled by default.')
 
     return parser.parse_args()
 
@@ -131,6 +136,8 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         globals['disable_angle_attenuation'] = args.disable_angle_attenuation
     if args.beamforming is not None:
         globals['beamforming'] = args.beamforming
+    if args.render_power_pdfs is not None:
+        globals['render_power_pdfs'] = args.render_power_pdfs
 
 
 def _extract_sionna_tag(sionna_channels_path: str | None) -> str:
@@ -174,6 +181,7 @@ class Globals(TypedDict):
     sionna_channels_path: str | None
     disable_angle_attenuation: bool
     beamforming: Literal['random', 'max_gain_fair']
+    render_power_pdfs: bool
 
 globals: Globals = {
     'K': 4,
@@ -186,6 +194,7 @@ globals: Globals = {
     'sionna_channels_path': None,
     'disable_angle_attenuation': False,
     'beamforming': 'random',
+    'render_power_pdfs': False,
 }
 
 # Results folders will be computed in main() after CLI argument parsing
@@ -1313,30 +1322,31 @@ def ber_heatmap_reflection_simulation(
     channel_matrix = load_or_create_channel_matrix(situation)
 
     os.makedirs(results_folder_pdf, exist_ok=True)
-    power_vmin, power_vmax = -100.0, -20.0
-    power_sources = ['T'] + [f'P{i+1}' for i in range(len(ris_points))]
-    for src in power_sources:
-        render_power_heatmap(
-            channel_matrix, situation, source=src,
-            save_path=f"{results_folder_pdf}/{title} - Power from {src}.pdf",
-            title=(fr"$|H|$ from {src}" if src == 'T'
-                   else fr"$|G \cdot I|$ from {src} (no diagonalization, $P = I$)"),
-            vmin=power_vmin, vmax=power_vmax,
-        )
+    if globals['render_power_pdfs']:
+        power_vmin, power_vmax = -100.0, -20.0
+        power_sources = ['T'] + [f'P{i+1}' for i in range(len(ris_points))]
+        for src in power_sources:
+            render_power_heatmap(
+                channel_matrix, situation, source=src,
+                save_path=f"{results_folder_pdf}/{title} - Power from {src}.pdf",
+                title=(fr"$|H|$ from {src}" if src == 'T'
+                       else fr"$|G \cdot I|$ from {src} (no diagonalization, $P = I$)"),
+                vmin=power_vmin, vmax=power_vmax,
+            )
 
-    chain_Ps = _compute_chain_Ps(channel_matrix, situation, globals['eta'])
-    for i, ris_point in enumerate(ris_points):
-        p_label = f'P{i+1}'
-        if p_label not in chain_Ps:
-            print(f"⚠ Skipping GP plot for {p_label}: no chain to T or missing channels")
-            continue
-        gp_matrix = _build_gp_channel_matrix(channel_matrix, ris_point, chain_Ps[p_label])
-        render_power_heatmap(
-            gp_matrix, situation, source=p_label,
-            save_path=f"{results_folder_pdf}/{title} - GP from {p_label}.pdf",
-            title=fr"$|G \cdot P|$ from {p_label} (post-diagonalization, max-gain-fair $P$)",
-            vmin=power_vmin, vmax=power_vmax,
-        )
+        chain_Ps = _compute_chain_Ps(channel_matrix, situation, globals['eta'])
+        for i, ris_point in enumerate(ris_points):
+            p_label = f'P{i+1}'
+            if p_label not in chain_Ps:
+                print(f"⚠ Skipping GP plot for {p_label}: no chain to T or missing channels")
+                continue
+            gp_matrix = _build_gp_channel_matrix(channel_matrix, ris_point, chain_Ps[p_label])
+            render_power_heatmap(
+                gp_matrix, situation, source=p_label,
+                save_path=f"{results_folder_pdf}/{title} - GP from {p_label}.pdf",
+                title=fr"$|G \cdot P|$ from {p_label} (post-diagonalization, max-gain-fair $P$)",
+                vmin=power_vmin, vmax=power_vmax,
+            )
 
     if not data_already_present:
         ber_heatmap = HeatmapGenerator(situation, channel_matrix)
