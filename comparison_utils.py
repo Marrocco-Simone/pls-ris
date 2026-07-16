@@ -44,18 +44,23 @@ __main__.Grid = Grid
 
 
 STOCHASTIC = -1  # --max_depth -1 selects the stochastic channel model folders
-METRICS = ('snr_active', 'snr_product', 'ber_active', 'ber_product')
+METRICS = ('snr_active', 'snr_product', 'ber_active', 'ber_product',
+           'diag_active', 'diag_product')
 GRID_KEYS = {
     'snr_active': 'SNR path loss active',
     'snr_product': 'SNR path loss product',
     'ber_active': 'BER path loss active',
     'ber_product': 'BER path loss product',
+    'diag_active': 'Diagonality path loss active',
+    'diag_product': 'Diagonality path loss product',
 }
 PANELS = (
     ('snr_active', 'SNR (path-loss active)', 'SNR [dB]'),
     ('snr_product', 'SNR (path-loss product)', 'SNR [dB]'),
     ('ber_active', 'BER (path-loss active)', 'BER'),
     ('ber_product', 'BER (path-loss product)', 'BER'),
+    ('diag_active', 'Diagonality (path-loss active)', 'diag / total power'),
+    ('diag_product', 'Diagonality (path-loss product)', 'diag / total power'),
 )
 
 
@@ -132,7 +137,8 @@ def render_bar_figure(sname: str, cases: List[Tuple[str, str]],
     width = 0.8 / n_cases
     colors = plt.cm.tab10(np.linspace(0, 1, 10))
 
-    fig, axes = plt.subplots(2, 2, figsize=(13, 9))
+    n_rows = (len(PANELS) + 1) // 2
+    fig, axes = plt.subplots(n_rows, 2, figsize=(13, 4.5 * n_rows))
     fig.suptitle(f'{sname} — {stem_suffix}\n{cfg_tag}', fontsize=10)
     flat = axes.flatten()
 
@@ -149,6 +155,8 @@ def render_bar_figure(sname: str, cases: List[Tuple[str, str]],
         ax.grid(alpha=0.3, axis='y')
         if metric.startswith('ber'):
             ax.set_ylim(0, 0.55)
+        elif metric.startswith('diag'):
+            ax.set_ylim(0, 1.05)
     flat[0].legend(fontsize=8)
 
     plt.tight_layout()
@@ -166,8 +174,10 @@ def write_table(records: Dict[str, Dict[str, Dict[str, Dict[str, float]]]],
     lines: List[str] = [f'# {title}', '', cfg_tag, '']
     metric_fmt = (('snr_active', 'SNR active [dB]', '7.1f'),
                   ('ber_active', 'BER active', '6.3f'),
+                  ('diag_active', 'Diagonality active (diag/total power)', '6.3f'),
                   ('snr_product', 'SNR product [dB]', '7.1f'),
-                  ('ber_product', 'BER product', '6.3f'))
+                  ('ber_product', 'BER product', '6.3f'),
+                  ('diag_product', 'Diagonality product (diag/total power)', '6.3f'))
     for sname, by_case in records.items():
         receivers = sorted({r for vals in by_case.values() for r in vals})
         if not receivers:
