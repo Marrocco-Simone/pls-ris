@@ -210,8 +210,8 @@ def _worker_process_point(point):
     res = process_point(bh, point)
     if res is None:
         return None
-    ber, snr, point_label = res
-    return point, ber, snr, point_label
+    ber, snr, diag, point_label = res
+    return point, ber, snr, diag, point_label
 
 
 def _worker_precompute_symbol(n):
@@ -702,6 +702,8 @@ class HeatmapGenerator(Heatmap):
             'BER path loss active': Grid(self.grid_width, self.grid_height),
             'SNR path loss product': Grid(self.grid_width, self.grid_height),
             'SNR path loss active': Grid(self.grid_width, self.grid_height),
+            'Diagonality path loss product': Grid(self.grid_width, self.grid_height),
+            'Diagonality path loss active': Grid(self.grid_width, self.grid_height),
             # todo snr from T and RISs
             # 'SNR from T': Grid(self.grid_width, self.grid_height),
         }
@@ -1134,19 +1136,24 @@ empty_ber: Dict[PathLoss, float] = {
     'active': np.nan,
 }
 empty_snr: Dict[str, float] = {
-    'product': np.nan, 
+    'product': np.nan,
     'active': np.nan,
     'T': np.nan
+}
+empty_diag: Dict[PathLoss, float] = {
+    'product': np.nan,
+    'active': np.nan,
 }
 
 def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
     Dict[PathLoss, float],
     Dict[str, float],
+    Dict[PathLoss, float],
     str | None
 ]:
     is_building = np.isnan(ber_heatmap.grid[point_grid])
-    if is_building: return empty_ber, empty_snr, None
-    if not can_point_receive_signal(ber_heatmap, point_grid): return empty_ber, empty_snr, None
+    if is_building: return empty_ber, empty_snr, empty_diag, None
+    if not can_point_receive_signal(ber_heatmap, point_grid): return empty_ber, empty_snr, empty_diag, None
 
     point: Point = ber_heatmap._point_grid_to_meters(point_grid)
     point_center: Point = ber_heatmap._point_grid_to_meters_center(point_grid)
@@ -1184,7 +1191,7 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             channel_gain_from[label] = channel
 
     if not channel_gain_from:
-        return empty_ber, empty_snr, point_label
+        return empty_ber, empty_snr, empty_diag, point_label
 
     # ! mean_power is used only to set the BER as np.nan
     # ! power_from_Ps is not useful
@@ -1193,7 +1200,7 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
 
     # Skip if this point is a RIS position
     if point_label is not None and point_label[0] == 'P':
-        return empty_ber, empty_snr, point_label
+        return empty_ber, empty_snr, empty_diag, point_label
 
     num_symbols = globals['num_symbols']
     has_direct_path = distance_from['T'] != np.inf
@@ -1216,6 +1223,8 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
     errors: Dict[PathLoss, int] = {'product': 0, 'active': 0}
     snr_accum: Dict[PathLoss, float] = {'product': 0.0, 'active': 0.0}
     snr_count: Dict[PathLoss, int] = {'product': 0, 'active': 0}
+    diag_accum: Dict[PathLoss, float] = {'product': 0.0, 'active': 0.0}
+    diag_count: Dict[PathLoss, int] = {'product': 0, 'active': 0}
     snr_T_accum = 0.0
     snr_T_count = 0
 
@@ -1231,6 +1240,15 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             norm_p = ber_heatmap.norm_factors_stack[p_label][n]
             effective_channel['product'] += total_atten * (F @ PH)
             effective_channel['active'] += total_atten * (F @ (PH * norm_p))
+
+        # Diagonality of the RIS effective channel (direct path B excluded):
+        # fraction of channel power on the diagonal, 1.0 = perfectly diagonal.
+        for path_loss in path_loss_types:
+            ch = effective_channel[path_loss]
+            total_power = np.sum(np.abs(ch) ** 2)
+            if total_power > 0:
+                diag_accum[path_loss] += np.sum(np.abs(np.diag(ch)) ** 2) / total_power
+                diag_count[path_loss] += 1
 
         if globals['use_noise_floor']:
             noise = create_random_noise_vector_from_noise_floor(globals['K'])
@@ -1264,7 +1282,11 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
         for pl in path_loss_types
     }
     snr['T'] = (snr_T_accum / snr_T_count) if snr_T_count > 0 else np.nan
-    return ber, snr, point_label
+    diag: Dict[PathLoss, float] = {
+        pl: (diag_accum[pl] / diag_count[pl]) if diag_count[pl] > 0 else np.nan
+        for pl in path_loss_types
+    }
+    return ber, snr, diag, point_label
 
 
 def ber_heatmap_reflection_simulation(
@@ -1351,12 +1373,15 @@ def ber_heatmap_reflection_simulation(
 
         for res in results:
             if res == None: continue
-            point, ber, snr, point_label = res
+            point, ber, snr, diag, point_label = res
             ber_heatmap.stat_grids['BER path loss product'][point] = ber['product']
             ber_heatmap.stat_grids['BER path loss active'][point] = ber['active']
 
             ber_heatmap.stat_grids['SNR path loss product'][point] = snr['product']
             ber_heatmap.stat_grids['SNR path loss active'][point] = snr['active']
+
+            ber_heatmap.stat_grids['Diagonality path loss product'][point] = diag['product']
+            ber_heatmap.stat_grids['Diagonality path loss active'][point] = diag['active']
 
         np.savez(
             data_filename,
@@ -1389,11 +1414,14 @@ def ber_heatmap_reflection_simulation(
             if is_building: continue
             # for unreachable points, set the ber to nan
             # todo this is a fix for an old, long generation that put zero instead. Will remove
-            ber_heatmap.stat_grids['BER path loss product'][point] = np.nan 
-            ber_heatmap.stat_grids['BER path loss active'][point] = np.nan 
+            ber_heatmap.stat_grids['BER path loss product'][point] = np.nan
+            ber_heatmap.stat_grids['BER path loss active'][point] = np.nan
 
-            ber_heatmap.stat_grids['SNR path loss product'][point] = np.nan 
-            ber_heatmap.stat_grids['SNR path loss active'][point] = np.nan 
+            ber_heatmap.stat_grids['SNR path loss product'][point] = np.nan
+            ber_heatmap.stat_grids['SNR path loss active'][point] = np.nan
+
+            ber_heatmap.stat_grids['Diagonality path loss product'][point] = np.nan
+            ber_heatmap.stat_grids['Diagonality path loss active'][point] = np.nan
 
 
     ber_heatmap.visualize(title=f"{title} - BER path loss product", grid=ber_heatmap.stat_grids['BER path loss product'], vmin=0.0, vmax=0.5, label='BER', show_receivers_values=True, show_legend=False)
