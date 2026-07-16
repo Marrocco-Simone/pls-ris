@@ -381,7 +381,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "RISs in series, only final v2 small",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
