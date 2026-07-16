@@ -1,4 +1,5 @@
 import argparse
+import copy
 import glob
 import os
 import re
@@ -1298,6 +1299,21 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
     return ber, snr, diag, point_label
 
 
+def strip_heatmap_for_persist(ber_heatmap: "HeatmapGenerator") -> "HeatmapGenerator":
+    """Shallow copy with the fields that are never read back removed.
+
+    channel_matrix is rebound from its own file on reload; the RIS stacks are
+    compute-only. Kept as one helper so heatmap.py and compress_heatmap_npz.py
+    agree on what is redundant.
+    """
+    copied = copy.copy(ber_heatmap)
+    copied.channel_matrix = None
+    for attr in ('chain_to_last_P_stack', 'norm_factors_stack'):
+        if hasattr(copied, attr):
+            delattr(copied, attr)
+    return copied
+
+
 def ber_heatmap_reflection_simulation(
         situation: Situation
 ):
@@ -1393,10 +1409,11 @@ def ber_heatmap_reflection_simulation(
             ber_heatmap.stat_grids['Diagonality path loss product'][point] = diag['product']
             ber_heatmap.stat_grids['Diagonality path loss active'][point] = diag['active']
 
-        np.savez(
+        ber_heatmap_to_save = strip_heatmap_for_persist(ber_heatmap)
+        np.savez_compressed(
             data_filename,
             globals=np.array([globals], dtype=object),
-            ber_heatmap=np.array([ber_heatmap], dtype=object)
+            ber_heatmap=np.array([ber_heatmap_to_save], dtype=object)
         )
         print(f"Saved data to {data_filename}")
     else:

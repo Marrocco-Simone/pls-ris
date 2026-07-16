@@ -744,7 +744,7 @@ def main():
             print(f"Saving results for {simulation_name}...")
             print(f"{'='*60}")
 
-            np.savez(
+            np.savez_compressed(
                 individual_file,
                 channel_matrix=np.array([channel_matrix], dtype=object)
             )
