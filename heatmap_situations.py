@@ -127,13 +127,13 @@ situations: List[Situation] = [
             {'x': 0, 'y': 10, 'width': 7, 'height': 10},
             {'x': 8, 'y': 0, 'width': 12, 'height': 8},
         ],
-        "transmitter": {'x': 6,'y': 3},
+        "transmitter": {'x': 4,'y': 3},
         "ris_points": [
             {'x': 7,'y': 9.5}
         ],
         "receivers": [
-            {'x': 16,'y': 11},
-            {'x': 14,'y': 15}
+            {'x': 16,'y': 9},
+            {'x': 15,'y': 13}
         ],
         "ris_orientations": [-30.0]
     },
@@ -368,13 +368,13 @@ situations: List[Situation] = [
             {'x': 0, 'y': 10, 'width': 7, 'height': 10},
             {'x': 8, 'y': 0, 'width': 12, 'height': 8},
         ],
-        "transmitter": {'x': 6,'y': 3},
+        "transmitter": {'x': 4,'y': 3},
         "ris_points": [
             {'x': 7,'y': 9.5}
         ],
         "receivers": [
-            {'x': 16,'y': 11},
-            {'x': 14,'y': 15}
+            {'x': 16,'y': 9},
+            {'x': 15,'y': 13}
         ],
         "ris_orientations": [-30.0]
     },
@@ -404,7 +404,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "RISs in parallel v2 small",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
