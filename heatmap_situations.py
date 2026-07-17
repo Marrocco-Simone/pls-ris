@@ -360,7 +360,7 @@ situations: List[Situation] = [
     {
         "simulation_name": "Single Reflection v2 small",
         "calculate": True,
-        "force_recompute": True,
+        "force_recompute": False,
         "width": 20,
         "height": 20,
         "resolution": 0.5,
