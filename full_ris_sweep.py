@@ -138,16 +138,11 @@ def receiver_means(npz_path: Path) -> Dict[str, float]:
 
 
 def save_fig(fig, out_dir: Path, stem: str) -> None:
-    """Write the PDF to out_dir and the PNG to a sibling '<out_dir>-png' folder,
-    matching fluid_ris._save_fig."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    png_dir = out_dir.parent / f'{out_dir.name}-png'
-    png_dir.mkdir(parents=True, exist_ok=True)
-    for ext, d in (('pdf', out_dir), ('png', png_dir)):
-        outfile = d / f'{stem}.{ext}'
-        fig.savefig(outfile, format=ext, bbox_inches='tight', dpi=140)
-        print(f'Saved {outfile}', flush=True)
+    outfile = out_dir / f'{stem}.pdf'
+    fig.savefig(outfile, format='pdf', bbox_inches='tight')
+    print(f'Saved {outfile}', flush=True)
 
 
 def render_full_ris_figure(sname: str,
@@ -247,7 +242,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument('--heatmap_dir', default='heatmap',
                    help='Root holding the stochastic_*/sionna_* result folders.')
     p.add_argument('--out_dir', default='full_ris_figures',
-                   help='Where PDFs go (PNGs go to <out_dir>-png).')
+                   help='Where the PDFs and tables.md go.')
     p.add_argument('--K', type=int, default=4)
     p.add_argument('--Pt_dbm', type=float, default=30.0)
     p.add_argument('--num_symbols', type=int, default=10000)
