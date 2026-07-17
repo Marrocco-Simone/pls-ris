@@ -13,7 +13,7 @@ K=4
 N=144
 DEPTH=5
 PT=30
-CSI_SNRS="50 30 10"
+CSI_SNRS="80 60 50 30 10"
 
 python compute_sionna_channels.py --K $K --N $N --max_depth $DEPTH
 CH=heatmap/channel_matrices_K${K}_N${N}_depth${DEPTH}_losTrue
