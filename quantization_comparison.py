@@ -34,7 +34,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument('--phase_bits', type=int, nargs='+', default=[1],
                    help='Codebook size(s) (2^bits) used for the quantized cases.')
     p.add_argument('--out_dir', default='quantization_comparison_figures',
-                   help='Where PDFs go (PNGs go to <out_dir>-png).')
+                   help='Where the PDFs and tables.md go.')
     return p.parse_args()
 
 

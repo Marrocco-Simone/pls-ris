@@ -27,7 +27,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument('--csi_snr_db', type=float, nargs='+', required=True,
                    help='CSI estimation SNR(s) in dB of the imperfect-CSI runs.')
     p.add_argument('--out_dir', default='csi_comparison_figures',
-                   help='Where PDFs go (PNGs go to <out_dir>-png).')
+                   help='Where the PDFs and tables.md go.')
     return p.parse_args()
 
 

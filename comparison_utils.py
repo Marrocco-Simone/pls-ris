@@ -115,12 +115,9 @@ def receiver_values(npz_path: Path) -> Dict[str, Dict[str, float]]:
 def save_fig(fig, out_dir: Path, stem: str) -> None:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    png_dir = out_dir.parent / f'{out_dir.name}-png'
-    png_dir.mkdir(parents=True, exist_ok=True)
-    for ext, d in (('pdf', out_dir), ('png', png_dir)):
-        outfile = d / f'{stem}.{ext}'
-        fig.savefig(outfile, format=ext, bbox_inches='tight', dpi=140)
-        print(f'Saved {outfile}', flush=True)
+    outfile = out_dir / f'{stem}.pdf'
+    fig.savefig(outfile, format='pdf', bbox_inches='tight')
+    print(f'Saved {outfile}', flush=True)
 
 
 def render_bar_figure(sname: str, cases: List[Tuple[str, str]],
