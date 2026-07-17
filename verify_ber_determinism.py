@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from comparison_utils import add_common_args, results_folder, data_file, resolve_scenarios
+from heatmap_utils import line_intersects_building
 
 DEFAULT_TAGS = ['', '_bf_max_gain', '_bf_max_gain_fair',
                 '_q1repair', '_q2repair', '_q4repair',
@@ -72,8 +73,19 @@ def main() -> None:
                 continue
             bh = np.load(npz, allow_pickle=True)['ber_heatmap'][0]
             grid = np.asarray(bh.stat_grids['BER path loss active'].grid, dtype=float)
-            vals = grid[np.isfinite(grid)]
-            print(f'  [{sname}] {vals.size} cells')
+            # keep only NLOS cells: LOS-to-T cells use the direct-path detector
+            # (with the reflection as interference), a different mechanism entirely
+            res, T, buildings = float(bh.resolution), bh.points['T'], bh.buildings
+            nlos = np.zeros_like(grid, dtype=bool)
+            for gy in range(grid.shape[0]):
+                for gx in range(grid.shape[1]):
+                    if not np.isfinite(grid[gy, gx]):
+                        continue
+                    cell = {'x': gx * res, 'y': gy * res}
+                    nlos[gy, gx] = line_intersects_building(buildings, T, cell)
+            vals = grid[nlos]
+            n_los = int(np.isfinite(grid).sum()) - vals.size
+            print(f'  [{sname}] {vals.size} NLOS cells ({n_los} LOS cells excluded)')
             print(analyze_grid(vals, args.num_symbols))
 
 

@@ -203,7 +203,7 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument('--heatmap_dir', default='heatmap',
                    help='Root holding the stochastic_*/sionna_* result folders.')
     p.add_argument('--K', type=int, default=4)
-    p.add_argument('--N', type=int, default=36)
+    p.add_argument('--N', type=int, default=144)
     p.add_argument('--max_depth', type=int, default=5,
                    help='Ray-tracing max_depth of the channels used '
                         '(-1 = stochastic model).')
