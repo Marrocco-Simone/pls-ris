@@ -42,8 +42,9 @@ def main() -> None:
     args = parse_args()
     cases: List[Tuple[str, str]] = [('continuous', '')]
     for b in sorted(args.phase_bits):
-        cases.append((f'{b}-bit round', f'_q{b}round'))
         cases.append((f'{b}-bit repair', f'_q{b}repair'))
+    for b in sorted(args.phase_bits):
+        cases.append((f'{b}-bit round', f'_q{b}round'))
     cfg_tag = (f'K={args.K}, N={args.N}, max_depth={args.max_depth}, '
                f'Pt={args.Pt_dbm:.0f} dBm, num_symbols={args.num_symbols}, '
                f'phase bits={sorted(args.phase_bits)}')
