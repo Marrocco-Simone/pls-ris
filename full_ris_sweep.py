@@ -81,7 +81,7 @@ def depth_label(d: int) -> str:
 
 
 def config_label(N: int) -> str:
-    return f'{N}/{N}'
+    return f'{N}'
 
 
 def staggered(labels: List[str]) -> List[str]:
