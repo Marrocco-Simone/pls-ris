@@ -1457,6 +1457,10 @@ def ber_heatmap_reflection_simulation(
 
     ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=ber_heatmap.stat_grids['SNR path loss product'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
     ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=ber_heatmap.stat_grids['SNR path loss active'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
+
+    if 'Diagonality path loss product' in ber_heatmap.stat_grids:
+        ber_heatmap.visualize(title=f"{title} - Diagonality path loss product", grid=ber_heatmap.stat_grids['Diagonality path loss product'], vmin=0.0, vmax=1.0, label='Diagonality', show_receivers_values=True, show_legend=False)
+        ber_heatmap.visualize(title=f"{title} - Diagonality path loss active", grid=ber_heatmap.stat_grids['Diagonality path loss active'], vmin=0.0, vmax=1.0, label='Diagonality', show_receivers_values=True, show_legend=False)
     
 
 def main():
