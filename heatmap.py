@@ -1447,8 +1447,9 @@ def ber_heatmap_reflection_simulation(
             ber_heatmap.stat_grids['SNR path loss product'][point] = np.nan
             ber_heatmap.stat_grids['SNR path loss active'][point] = np.nan
 
-            ber_heatmap.stat_grids['Diagonality path loss product'][point] = np.nan
-            ber_heatmap.stat_grids['Diagonality path loss active'][point] = np.nan
+            if 'Diagonality path loss product' in ber_heatmap.stat_grids:
+                ber_heatmap.stat_grids['Diagonality path loss product'][point] = np.nan
+                ber_heatmap.stat_grids['Diagonality path loss active'][point] = np.nan
 
 
     ber_heatmap.visualize(title=f"{title} - BER path loss product", grid=ber_heatmap.stat_grids['BER path loss product'], vmin=0.0, vmax=0.5, label='BER', show_receivers_values=True, show_legend=False)
