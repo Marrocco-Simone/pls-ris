@@ -1,6 +1,8 @@
 import argparse
+import copy
 import glob
 import os
+import re
 
 for thread_env_var in (
     'OMP_NUM_THREADS',
@@ -14,6 +16,7 @@ for thread_env_var in (
 import matplotlib.colors
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
 # * pip install PyQt6
 import PyQt6
 from typing import List, Tuple, Literal, Dict, TypedDict, TypeVar
@@ -29,30 +32,24 @@ from diagonalization import (
   unify_ris_reflection_matrices,
   verify_matrix_is_diagonal,
   print_effective_channel,
-  compute_null_space_basis,
-  batch_generate_p_vectors
 )
 from ber import (
     simulate_ssk_transmission_reflection,
     simulate_ssk_transmission_direct,
-    simulate_ssk_batch_direct,
-    simulate_ssk_batch_reflection,
-    simulate_ssk_batch_ris
 )
 from noise_power_utils import (
     calculate_channel_power,
     calculate_signal_power,
     create_random_noise_vector_from_noise_floor,
     create_random_noise_vector_from_snr,
-    create_batch_noise_from_noise_floor,
-    create_batch_noise_from_snr
 )
 from heatmap_utils import (
     calculate_signal_power_from_channel_using_ssk,
     calculate_free_space_path_loss,
     calculate_mimo_channel_gain,
     line_intersects_building,
-    is_point_inside_building
+    is_point_inside_building,
+    get_normalize_factor
 )
 from heatmap_situations import (
     Building,
@@ -61,6 +58,16 @@ from heatmap_situations import (
     situations,
     ChannelMatrix
 )
+from sionna_channel_power_heatmap import render_power_heatmap
+from sionna_utils import cos_incidence, calculate_orientation, resolve_ris_yaw
+
+
+def ris_leg_atten(ris_point: Point, other_point: Point, ris_yaw: float) -> float:
+    c = max(cos_incidence(ris_point, other_point, ris_yaw), 0.0)
+    if c <= 0.0:
+        return 0.0
+    # return float(np.sqrt(c ** 3))
+    return 1.0
 
 
 def parse_args() -> argparse.Namespace:
@@ -83,7 +90,26 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--snr_db', type=int, help='SNR in dB (for fixed SNR mode)')
     parser.add_argument('--sionna_channels_path', type=str, default=None,
                         help='Path to Sionna channel matrices directory (enables Sionna mode)')
-    
+    parser.add_argument('--disable_angle_attenuation', dest='disable_angle_attenuation',
+                        action='store_true',
+                        help='Force-disable cos³ angle attenuation even when '
+                             'ris_orientations is set in the situation. Sanity-check '
+                             'toggle; equivalent to removing ris_orientations from '
+                             'every situation but without editing the file.')
+    parser.set_defaults(disable_angle_attenuation=None)
+    parser.add_argument('--beamforming', type=str, choices=['random', 'max_gain_fair'],
+                        default=None,
+                        help='How to pick the null-space coefficient vector a. '
+                             '"random" (default) draws a Gaussian per symbol (PLS-friendly). '
+                             '"max_gain_fair" picks the deterministic a maximizing the minimum '
+                             'per-receiver gain (Erika Scaltrito\'s thesis sec. 3.2.1); '
+                             'best-case SNR, no PLS guarantee.')
+    parser.add_argument('--render_power_pdfs', dest='render_power_pdfs',
+                        action='store_true', default=None,
+                        help='Also render the regenerable per-source "Power from" and '
+                             '"GP from" heatmap PDFs (these are cleaned by '
+                             'cleanup_power_pdfs.py). Disabled by default.')
+
     return parser.parse_args()
 
 
@@ -107,15 +133,39 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         globals['snr_db'] = args.snr_db
     if args.sionna_channels_path is not None:
         globals['sionna_channels_path'] = args.sionna_channels_path
+    if args.disable_angle_attenuation is not None:
+        globals['disable_angle_attenuation'] = args.disable_angle_attenuation
+    if args.beamforming is not None:
+        globals['beamforming'] = args.beamforming
+    if args.render_power_pdfs is not None:
+        globals['render_power_pdfs'] = args.render_power_pdfs
+
+
+def _extract_sionna_tag(sionna_channels_path: str | None) -> str:
+    """Pull depth/los markers out of the sionna channels path so results
+    folders for different ray-trace settings don't collide."""
+    if not sionna_channels_path:
+        return ''
+    tag = ''
+    m_depth = re.search(r'depth(\d+)', sionna_channels_path)
+    if m_depth:
+        tag += f'_depth{m_depth.group(1)}'
+    m_los = re.search(r'los(True|False)', sionna_channels_path)
+    if m_los:
+        tag += f'_los{m_los.group(1)}'
+    return tag
 
 
 def compute_results_folders() -> Tuple[str, str, str]:
     """Compute results folder paths based on current globals."""
     prefix = "sionna" if globals['sionna_channels_path'] else "stochastic"
+    bf_tag = '' if globals['beamforming'] == 'random' else f'_bf_{globals["beamforming"]}'
+    sionna_tag = _extract_sionna_tag(globals['sionna_channels_path'])
     results_folder = (
-        f'./heatmap/{prefix}_K{globals["K"]}_N{globals["N"]}_symbols{globals["num_symbols"]}_eta{int(globals["eta"]*100)}'
+        f'./heatmap/{prefix}_K{globals["K"]}_N{globals["N"]}{sionna_tag}_symbols{globals["num_symbols"]}_eta{int(globals["eta"]*100)}'
         f'_Pt{int(globals["Pt_dbm"])}dBm'
         f'{"_noise_floor" if globals["use_noise_floor"] else f"_fixed_snr{globals["snr_db"]}dB"}'
+        f'{bf_tag}'
     )
     results_folder_pdf = results_folder + '/pdf'
     results_folder_data = results_folder + '/data'
@@ -130,6 +180,9 @@ class Globals(TypedDict):
     eta: float
     snr_db: int
     sionna_channels_path: str | None
+    disable_angle_attenuation: bool
+    beamforming: Literal['random', 'max_gain_fair']
+    render_power_pdfs: bool
 
 globals: Globals = {
     'K': 4,
@@ -140,6 +193,9 @@ globals: Globals = {
     'Pt_dbm': 0.0,
     'snr_db': 10,
     'sionna_channels_path': None,
+    'disable_angle_attenuation': False,
+    'beamforming': 'random',
+    'render_power_pdfs': False,
 }
 
 # Results folders will be computed in main() after CLI argument parsing
@@ -149,6 +205,73 @@ results_folder_data = ''
 
 max_cpu_count = 100
 parallel_processing = True
+
+
+_worker_ber_heatmap = None
+
+
+def _worker_init(bh):
+    global _worker_ber_heatmap
+    _worker_ber_heatmap = bh
+
+
+def _worker_process_point(point):
+    bh = _worker_ber_heatmap
+    res = process_point(bh, point)
+    if res is None:
+        return None
+    ber, snr, diag, point_label = res
+    return point, ber, snr, diag, point_label
+
+
+def _worker_precompute_symbol(n):
+    bh = _worker_ber_heatmap
+    unique_seed = (int(time.time() * 1000000) % (2**32) + os.getpid() * 1000 + n) % (2**32)
+    np.random.seed(unique_seed)
+    _, chain_to_last_P, norm_factors = bh.get_new_RIS_configurations()
+    return chain_to_last_P, norm_factors
+
+
+_chgen_transmitter = None
+_chgen_ris_points = None
+_chgen_buildings = None
+
+
+def _chgen_init(transmitter, ris_points, buildings):
+    global _chgen_transmitter, _chgen_ris_points, _chgen_buildings
+    _chgen_transmitter = transmitter
+    _chgen_ris_points = ris_points
+    _chgen_buildings = buildings
+
+
+def _chgen_compute_grid_channels(point):
+    """Compute all channels from source points to a single grid point."""
+    transmitter = _chgen_transmitter
+    ris_points = _chgen_ris_points
+    buildings = _chgen_buildings
+    K = globals['K']
+    N = globals['N']
+
+    channels: List[Tuple[Point, Point, ndarray]] = []
+    is_ris_dest = any(point['x'] == ris['x'] and point['y'] == ris['y'] for ris in ris_points)
+    dim_dest = N if is_ris_dest else K
+
+    distance = calculate_distance(transmitter, point)
+    if line_intersects_building(buildings, transmitter, point) or distance == np.inf:
+        channel = np.zeros((dim_dest, K))
+    else:
+        channel = calculate_mimo_channel_gain(distance, K, dim_dest)
+    channels.append((transmitter, point, channel))
+
+    for source_point in ris_points:
+        distance = calculate_distance(source_point, point)
+        if line_intersects_building(buildings, source_point, point) or distance == np.inf:
+            channel = np.zeros((dim_dest, N))
+        else:
+            channel = calculate_mimo_channel_gain(distance, N, dim_dest)
+        channels.append((source_point, point, channel))
+    return channels
+
 
 def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     """
@@ -163,38 +286,47 @@ def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     simulation_name = situation['simulation_name']
     
     if globals['sionna_channels_path']:
+        sionna_path = globals['sionna_channels_path']
+        if not os.path.isdir(sionna_path):
+            raise FileNotFoundError(
+                f"Sionna channels path does not exist: {sionna_path}. "
+                f"Refusing to fall back to stochastic channel generation."
+            )
+
         # Look for Sionna channels in the specified path
         # The filename includes K, N, max_depth, los parameters
         # We search for any file matching the pattern for this situation
         pattern = os.path.join(
-            globals['sionna_channels_path'],
+            sionna_path,
             f'sionna_channels_{simulation_name}_K{globals["K"]}_N{globals["N"]}*.npz'
         )
         matching_files = glob.glob(pattern)
-        
-        if matching_files:
-            filepath = matching_files[0]  # Use the first match
-            try:
-                print(f"Loading Sionna channel matrix from {filepath}...")
-                data = np.load(filepath, allow_pickle=True)
-                channel_matrix: ChannelMatrix = data['channel_matrix'].item()
 
-                if (channel_matrix.metadata['K'] == globals['K'] and
-                    channel_matrix.metadata['N'] == globals['N'] and
-                    channel_matrix.metadata['resolution'] == situation['resolution']):
-                    print(f"✓ Loaded Sionna channels for '{simulation_name}'")
-                    _fill_missing_special_channels(channel_matrix, situation)
-                    return channel_matrix
-                else:
-                    print(f"⚠ Metadata mismatch for '{simulation_name}', generating random channels")
-                    print(f"   Expected: K={globals['K']}, N={globals['N']}, resolution={situation['resolution']}")
-                    print(f"   Found: K={channel_matrix.metadata['K']}, N={channel_matrix.metadata['N']}, resolution={channel_matrix.metadata['resolution']}")
-            except Exception as e:
-                print(f"⚠ Failed to load Sionna channels: {e}")
-                print("Generating random channels")
-        else:
-            print(f"⚠ No Sionna channel files found matching pattern: {pattern}")
-            print("Generating random channels")
+        if not matching_files:
+            raise FileNotFoundError(
+                f"No Sionna channel files found matching pattern: {pattern}. "
+                f"Refusing to fall back to stochastic channel generation."
+            )
+
+        filepath = matching_files[0]  # Use the first match
+        print(f"Loading Sionna channel matrix from {filepath}...")
+        data = np.load(filepath, allow_pickle=True)
+        channel_matrix: ChannelMatrix = data['channel_matrix'].item()
+
+        if not (channel_matrix.metadata['K'] == globals['K'] and
+                channel_matrix.metadata['N'] == globals['N'] and
+                channel_matrix.metadata['resolution'] == situation['resolution']):
+            raise ValueError(
+                f"Metadata mismatch for Sionna channels '{simulation_name}' in {filepath}. "
+                f"Expected: K={globals['K']}, N={globals['N']}, resolution={situation['resolution']}. "
+                f"Found: K={channel_matrix.metadata['K']}, N={channel_matrix.metadata['N']}, "
+                f"resolution={channel_matrix.metadata['resolution']}. "
+                f"Refusing to fall back to stochastic channel generation."
+            )
+
+        print(f"✓ Loaded Sionna channels for '{simulation_name}'")
+        _fill_missing_special_channels(channel_matrix, situation)
+        return channel_matrix
 
     print(f"Creating random channel matrix for '{simulation_name}'...")
     channel_matrix = _create_random_channel_matrix(situation)
@@ -202,42 +334,41 @@ def load_or_create_channel_matrix(situation: Situation) -> ChannelMatrix:
     return channel_matrix
 
 def _fill_missing_special_channels(channel_matrix: ChannelMatrix, situation: Situation) -> None:
-    """Fill in any missing T↔P, P↔P, P↔R, T↔R channels with random generation.
+    """Verify all required T→P, T→R, P→P, P→R channels are present in the
+    loaded Sionna channel matrix, crashing if any are missing.
 
-    A loaded Sionna .npz may be missing channels for special points (e.g. when
-    it was computed with a --subsquare that excluded a receiver). Diagonalization
-    requires every line-of-sight pair among {T, RIS_i, R_j} to be present, so
-    we fall back to a stochastic channel for any missing pair.
+    Receivers are never signal sources in this system (DFS in HeatmapGenerator
+    stops at R*), so R→* pairs are intentionally skipped.
     """
-    K = globals['K']
-    N = globals['N']
     transmitter = situation['transmitter']
     ris_points = situation['ris_points']
     receivers = situation['receivers']
     buildings = situation['buildings']
 
-    labeled = [('T', transmitter, K)]
+    labeled = [('T', transmitter)]
     for i, p in enumerate(ris_points):
-        labeled.append((f'P{i+1}', p, N))
+        labeled.append((f'P{i+1}', p))
     for i, r in enumerate(receivers):
-        labeled.append((f'R{i+1}', r, K))
+        labeled.append((f'R{i+1}', r))
 
-    filled = 0
-    for src_label, src_point, dim_src in labeled:
-        for dst_label, dst_point, dim_dst in labeled:
+    missing: List[str] = []
+    for src_label, src_point in labeled:
+        if src_label[0] == 'R':
+            continue
+        for dst_label, dst_point in labeled:
             if src_label == dst_label:
                 continue
             if line_intersects_building(buildings, src_point, dst_point):
                 continue
             if channel_matrix.has_channel(src_point, dst_point):
                 continue
-            distance = calculate_distance(src_point, dst_point)
-            channel = calculate_mimo_channel_gain(distance, dim_src, dim_dst)
-            channel_matrix.set(src_point, dst_point, channel)
-            filled += 1
-            print(f"  ⚠ Missing channel {src_label}→{dst_label} filled with random gain")
-    if filled:
-        print(f"✓ Filled {filled} missing special-point channel(s) with random generation")
+            missing.append(f'{src_label}→{dst_label}')
+
+    if missing:
+        raise ValueError(
+            f"Sionna channel matrix is missing required special-point channel(s): "
+            f"{', '.join(missing)}. Refusing to fall back to stochastic channel generation."
+        )
 
 
 def _create_random_channel_matrix(situation: Situation) -> ChannelMatrix:
@@ -289,36 +420,13 @@ def _create_random_channel_matrix(situation: Situation) -> ChannelMatrix:
                 if not is_special_point:
                     points.append(point)
 
-    def compute_grid_channels(point: Point):
-        """Compute all channels from source points to a single grid point."""
-        channels: List[Tuple[Point, Point, ndarray]] = []
-        is_ris_dest = any(point['x'] == ris['x'] and point['y'] == ris['y'] for ris in ris_points)
-        dim_dest = globals['N'] if is_ris_dest else globals['K']
-
-        distance = calculate_distance(transmitter, point)
-        dim_source = globals['K']
-        if line_intersects_building(buildings, transmitter, point) or distance == np.inf:
-            channel = np.zeros((dim_dest, dim_source))
-        else:
-            channel = calculate_mimo_channel_gain(distance, dim_source, dim_dest)
-        channels.append((transmitter, point, channel))
-    
-        for source_point in ris_points:
-            distance = calculate_distance(source_point, point)
-            dim_source = globals['N']
-
-            if line_intersects_building(buildings, source_point, point) or distance == np.inf:
-                channel = np.zeros((dim_dest, dim_source))
-            else:
-                channel = calculate_mimo_channel_gain(distance, dim_source, dim_dest)
-            channels.append((source_point, point, channel))
-        return channels
-
     n_processes = min(cpu_count(), max_cpu_count)
     print(f"Generating random channels from {len(ris_points)+1} sources to {len(points)} grid points using {n_processes} CPUs...")
-    with Pool(processes=n_processes) as pool:
+    with Pool(processes=n_processes,
+              initializer=_chgen_init,
+              initargs=(transmitter, ris_points, buildings)) as pool:
         results: List[List[Tuple[Point, Point, ndarray]]] = list(tqdm(
-            pool.imap(compute_grid_channels, points),
+            pool.imap(_chgen_compute_grid_channels, points),
             total=len(points),
             desc="Generating channels"
         ))
@@ -327,6 +435,128 @@ def _create_random_channel_matrix(situation: Situation) -> ChannelMatrix:
         for source_point, point, channel in channel_list:
             channel_matrix.set(source_point, point, channel)
     return channel_matrix
+
+def _compute_chain_Ps(
+    channel_matrix: ChannelMatrix,
+    situation: Situation,
+    eta: float,
+) -> Dict[str, ndarray]:
+    """Compute one P per RIS, walking parent chains exactly like
+    HeatmapGenerator.get_new_RIS_configurations: a downstream RIS sees its
+    receivers through `G_j @ P_prev @ C_last` and is fed by `H = T→root_of_chain`,
+    not by a direct T→Pi link. Yaw cos³ attenuation is intentionally omitted
+    here — render_power_heatmap re-applies it on the rendered leg.
+    """
+    transmitter = situation['transmitter']
+    ris_points = situation['ris_points']
+    receivers = situation['receivers']
+    buildings = situation['buildings']
+
+    points: Dict[str, Point] = {'T': transmitter}
+    for i, p in enumerate(ris_points):
+        points[f'P{i+1}'] = p
+    for i, r in enumerate(receivers):
+        points[f'R{i+1}'] = r
+
+    def has_los(a: Point, b: Point) -> bool:
+        return not line_intersects_building(buildings, a, b)
+
+    parent_tree: Dict[str, str] = {'T': 'T'}
+    visited: set = set()
+    def assign_parents_dfs(label: str) -> None:
+        if label in visited or label.startswith('R'):
+            return
+        visited.add(label)
+        for other_label, other_point in points.items():
+            if other_label == label or other_label.startswith('R'):
+                continue
+            if other_label in parent_tree:
+                continue
+            if has_los(points[label], other_point):
+                parent_tree[other_label] = label
+        for other_label, parent in list(parent_tree.items()):
+            if parent == label and other_label != label:
+                assign_parents_dfs(other_label)
+    assign_parents_dfs('T')
+
+    Ps: Dict[str, ndarray] = {}
+
+    def calculate_P(p_label: str) -> None:
+        if not p_label.startswith('P') or p_label in Ps:
+            return
+        if p_label not in parent_tree:
+            return
+
+        p_point = points[p_label]
+        connected_Gs: List[ndarray] = []
+        for r_label, r_point in points.items():
+            if not r_label.startswith('R'):
+                continue
+            if not has_los(p_point, r_point):
+                continue
+            G = channel_matrix.get(p_point, r_point)
+            if G is None:
+                continue
+            connected_Gs.append(G)
+
+        if parent_tree[p_label] == 'T':
+            H = channel_matrix.get(transmitter, p_point)
+            if H is None:
+                return
+            N, K = H.shape
+            P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), connected_Gs, H, eta, method='max_gain_fair')
+            Ps[p_label] = P
+            return
+
+        P_chain: List[ndarray] = []
+        C_chain: List[ndarray] = []
+        prev_label = p_label
+        curr_label = parent_tree[p_label]
+        while curr_label != 'T':
+            if not curr_label.startswith('P'):
+                curr_label = parent_tree[curr_label]
+                continue
+            calculate_P(curr_label)
+            if curr_label not in Ps:
+                return
+            C = channel_matrix.get(points[prev_label], points[curr_label])
+            if C is None:
+                return
+            P_chain.insert(0, Ps[curr_label])
+            C_chain.insert(0, C)
+            prev_label = curr_label
+            curr_label = parent_tree[curr_label]
+        H = channel_matrix.get(transmitter, points[prev_label])
+        if H is None:
+            return
+        P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
+        modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_Gs]
+        N, K = H.shape
+        P, _ = calculate_ris_reflection_matrice(K, N, len(connected_Gs), modified_Gs, H, eta, method='max_gain_fair')
+        Ps[p_label] = P
+
+    for p_label in points:
+        calculate_P(p_label)
+
+    return Ps
+
+
+def _build_gp_channel_matrix(
+    channel_matrix: ChannelMatrix,
+    ris_point: Point,
+    P: ndarray,
+) -> ChannelMatrix:
+    """Return a ChannelMatrix whose only populated source is `ris_point`, with
+    each destination channel replaced by `G_dest @ P`. render_power_heatmap
+    reads only the requested source, so other entries are unnecessary."""
+    gp = ChannelMatrix()
+    gp.situation_name = channel_matrix.situation_name
+    gp.metadata = channel_matrix.metadata
+    src_key = channel_matrix._point_to_key(ris_point)
+    src_dests = channel_matrix.data.get(src_key, {})
+    gp.data[src_key] = {dest_key: G_dest @ P for dest_key, G_dest in src_dests.items()}
+    return gp
+
 
 def configure_latex():
     """Configure matplotlib to use LaTeX for better text rendering."""
@@ -390,6 +620,7 @@ class HeatmapGenerator(Heatmap):
     def __init__(self, situation: Situation, channel_matrix: ChannelMatrix):
         # TODO precheck that the situation data is ok (points outside the grid, ecc)
 
+        self.situation = situation
         self.situation_name = situation['simulation_name']
         self.channel_matrix = channel_matrix
         self.width = situation['width']
@@ -410,6 +641,16 @@ class HeatmapGenerator(Heatmap):
             self.points[f'P{i+1}'] = ris_point
         for i, receiver in enumerate(situation['receivers']):
             self.points[f'R{i+1}'] = receiver
+
+        manual_yaws = situation.get('ris_orientations')
+        if globals.get('disable_angle_attenuation', False):
+            # Sanity-check toggle: behave as if ris_orientations were never set.
+            manual_yaws = None
+        self.ris_orientations: Dict[str, float | None] = {
+            f'P{i+1}': (float(np.radians(manual_yaws[i])) if manual_yaws is not None else None)
+            for i in range(len(situation['ris_points']))
+        }
+        self.show_orientations: bool = manual_yaws is not None
 
         self.distance_graph = {}
         self.channel_graph = {}
@@ -459,16 +700,20 @@ class HeatmapGenerator(Heatmap):
 
                 self.channel_graph[label][p_label] = channel
                 calculate_next_node_dfs(p_label)
-        calculate_next_node_dfs("T")   
+        calculate_next_node_dfs("T")
+
+        self.chain_attens: Dict[str, float] = self._compute_chain_attenuations()
 
         # todo remove
-        # self.log_graphs()   
-       
+        # self.log_graphs()
+
         self.stat_grids = {
             'BER path loss product': Grid(self.grid_width, self.grid_height),
             'BER path loss active': Grid(self.grid_width, self.grid_height),
             'SNR path loss product': Grid(self.grid_width, self.grid_height),
             'SNR path loss active': Grid(self.grid_width, self.grid_height),
+            'Diagonality path loss product': Grid(self.grid_width, self.grid_height),
+            'Diagonality path loss active': Grid(self.grid_width, self.grid_height),
             # todo snr from T and RISs
             # 'SNR from T': Grid(self.grid_width, self.grid_height),
         }
@@ -560,13 +805,40 @@ class HeatmapGenerator(Heatmap):
             return True
         return result
     
+    def _compute_chain_attenuations(self) -> Dict[str, float]:
+        """Walk parent_tree once per RIS and accumulate cos³ for every RIS-incidence
+        leg from T up to and including the RIS's own incoming side. The outgoing
+        leg (to the rendered point) is the per-point `leaf_atten` and lives in
+        process_point. Returns 1.0 for any RIS without a yaw set."""
+        result: Dict[str, float] = {}
+        for p_label in self.points:
+            if not p_label.startswith('P'):
+                continue
+            atten = 1.0
+            prev_label = p_label
+            curr_label = self.parent_tree.get(p_label, 'T')
+            while curr_label != 'T':
+                if not curr_label.startswith('P'):
+                    curr_label = self.parent_tree.get(curr_label, 'T')
+                    continue
+                yaw_prev = self.ris_orientations.get(prev_label)
+                yaw_curr = self.ris_orientations.get(curr_label)
+                if yaw_prev is not None:
+                    atten *= ris_leg_atten(self.points[prev_label], self.points[curr_label], yaw_prev)
+                if yaw_curr is not None:
+                    atten *= ris_leg_atten(self.points[curr_label], self.points[prev_label], yaw_curr)
+                prev_label = curr_label
+                curr_label = self.parent_tree.get(curr_label, 'T')
+            yaw_root = self.ris_orientations.get(prev_label)
+            if yaw_root is not None:
+                atten *= ris_leg_atten(self.points[prev_label], self.points['T'], yaw_root)
+            result[p_label] = atten
+        return result
+
     def get_new_RIS_configurations(self):
         Ps: Dict[str, ndarray] = {}
         chain_to_last_P: Dict[str, ndarray] = {}
         normalitation_factor_for_chain_to_last_P: Dict[str, float] = {}
-
-        def get_normalize_factor(H: ndarray):
-            return 1 / np.max(np.abs(H))
 
         def calculate_P(p_label):
             if p_label[0] != 'P': return
@@ -583,7 +855,7 @@ class HeatmapGenerator(Heatmap):
 
             if self.parent_tree[p_label] == 'T':
                 H = self.channel_graph['T'][p_label]
-                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), connected_receivers_channel_gain, H, globals['eta'])
+                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), connected_receivers_channel_gain, H, globals['eta'], method=globals['beamforming'])
                 Ps[p_label] = P
                 chain_to_last_P[p_label] = P @ H
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)
@@ -606,7 +878,7 @@ class HeatmapGenerator(Heatmap):
                 H = self.channel_graph['T'][prev_label]
                 P_prev = unify_ris_reflection_matrices(P_chain, C_chain)
                 modified_Gs = [G @ P_prev @ C_chain[-1] for G in connected_receivers_channel_gain]
-                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), modified_Gs, H, globals['eta'])
+                P, _ = calculate_ris_reflection_matrice(globals['K'], globals['N'], len(connected_receivers), modified_Gs, H, globals['eta'], method=globals['beamforming'])
                 Ps[p_label] = P
                 chain_to_last_P[p_label] = P_prev @ C_chain[-1] @ P @ H
                 normalitation_factor_for_chain_to_last_P[p_label] = get_normalize_factor(H)
@@ -617,6 +889,79 @@ class HeatmapGenerator(Heatmap):
             calculate_P(p_label)
 
         return Ps, chain_to_last_P, normalitation_factor_for_chain_to_last_P
+
+    def precompute_ris_configurations(self, num_symbols: int) -> None:
+        """Pre-compute num_symbols RIS configurations once.
+
+        The Ps, chain_to_last_P, and norm_factors returned by
+        get_new_RIS_configurations() depend only on labeled-point channels
+        (T, P*, R*) and the random vector a, not on the grid point.
+        Previously process_point recomputed them per (point, symbol),
+        wasting num_points × num_symbols calls when num_symbols suffice.
+        Stacks into (num_symbols, ...) arrays per RIS for fast vectorized
+        access from process_point's symbol loop.
+        """
+        per_symbol_chain: List[Dict[str, ndarray]] = []
+        per_symbol_norm: List[Dict[str, float]] = []
+        if parallel_processing:
+            n_processes = min(cpu_count(), max_cpu_count)
+            print(f"Pre-computing RIS configurations using {n_processes} CPU cores.")
+            with Pool(processes=n_processes,
+                      initializer=_worker_init,
+                      initargs=(self,)) as pool:
+                for chain_to_last_P, norm_factors in tqdm(
+                        pool.imap(_worker_precompute_symbol, range(num_symbols)),
+                        total=num_symbols,
+                        desc="Pre-computing RIS configurations"):
+                    per_symbol_chain.append(chain_to_last_P)
+                    per_symbol_norm.append(norm_factors)
+        else:
+            for _ in tqdm(range(num_symbols), desc="Pre-computing RIS configurations"):
+                _, chain_to_last_P, norm_factors = self.get_new_RIS_configurations()
+                per_symbol_chain.append(chain_to_last_P)
+                per_symbol_norm.append(norm_factors)
+
+        p_labels = sorted({lbl for d in per_symbol_chain for lbl in d.keys()})
+        self.chain_to_last_P_stack: Dict[str, ndarray] = {}
+        self.norm_factors_stack: Dict[str, ndarray] = {}
+        for lbl in p_labels:
+            sample_PH = next(d[lbl] for d in per_symbol_chain if lbl in d)
+            stack = np.zeros((num_symbols,) + sample_PH.shape, dtype=sample_PH.dtype)
+            norm_stack = np.zeros(num_symbols, dtype=np.float64)
+            for n, (d, nd) in enumerate(zip(per_symbol_chain, per_symbol_norm)):
+                if lbl in d:
+                    stack[n] = d[lbl]
+                    norm_stack[n] = nd[lbl]
+            self.chain_to_last_P_stack[lbl] = stack
+            self.norm_factors_stack[lbl] = norm_stack
+
+    def _actor_yaw(self, label: str) -> float | None:
+        """Yaw (radians) for a named actor (T, P*, R*) for arrow rendering."""
+        if not self.show_orientations:
+            return None
+        point = self.points[label]
+        ris_points = [self.points[k] for k in self.points if k.startswith('P')]
+        receivers = [self.points[k] for k in self.points if k.startswith('R')]
+        transmitter = self.points['T']
+
+        def first_visible_ris() -> Point | None:
+            for rp in ris_points:
+                if not line_intersects_building(self.buildings, point, rp):
+                    return rp
+            return ris_points[0] if ris_points else None
+
+        if label == 'T':
+            target = first_visible_ris() or (receivers[0] if receivers else None)
+            if target is None:
+                return None
+            return calculate_orientation(point, target)[0]
+        if label.startswith('R'):
+            target = first_visible_ris() or transmitter
+            return calculate_orientation(point, target)[0]
+        if label.startswith('P'):
+            ris_index = int(label[1:]) - 1
+            return resolve_ris_yaw(self.situation, ris_index, point, transmitter, receivers)
+        return None
 
     def _save_colorbar_legend(self, title: str, cmap='viridis', vmin=None, vmax=None, label='BER', orientation='horizontal'):
         """
@@ -719,6 +1064,7 @@ class HeatmapGenerator(Heatmap):
         if show_points and self.points:
             c = 0.5 * self.resolution
             for label, point in self.points.items():
+                actor_key = label
                 x = point['x']
                 y = point['y']
                 if label[0] == 'R' and show_receivers_values and show_heatmap:
@@ -729,6 +1075,16 @@ class HeatmapGenerator(Heatmap):
                     label += f" ({value:.2f})"
                 plt.plot(x + c, y + c, 'o', color=point_color, markersize=6)
                 plt.text(x + 2 * c, y + 2 * c, label, color=point_color, fontweight=1000, fontsize=20, bbox=dict(pad=0.2, boxstyle='round',  lw=0, ec=None, fc='black', alpha=0.3))
+
+                yaw = self._actor_yaw(actor_key)
+                if yaw is not None:
+                    arrow_len = max(1.5, 1.5 * self.resolution)
+                    plt.annotate(
+                        '',
+                        xy=(x + c + arrow_len * np.cos(yaw), y + c + arrow_len * np.sin(yaw)),
+                        xytext=(x + c, y + c),
+                        arrowprops=dict(arrowstyle='->', color=point_color, lw=1.5),
+                    )
             # * plot a line between all points if the lines is not crossing a building
             for label1, point_1 in self.points.items():
                 x1 = point_1['x']
@@ -753,8 +1109,7 @@ class HeatmapGenerator(Heatmap):
         ax.yaxis.set_major_locator(plt.MultipleLocator(5))
         ax.xaxis.set_major_locator(plt.MultipleLocator(5))
         # Remove duplicate zero label from Y axis
-        yticks = ax.get_yticks()
-        ax.set_yticklabels(['' if t == 0 else f'{int(t)}' for t in yticks])
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda t, _: '' if t == 0 else f'{int(t)}'))
 
         try:
             plt.savefig(f"{results_folder_pdf}/{title}.pdf", dpi=300, format='pdf', bbox_inches='tight')
@@ -791,19 +1146,24 @@ empty_ber: Dict[PathLoss, float] = {
     'active': np.nan,
 }
 empty_snr: Dict[str, float] = {
-    'product': np.nan, 
+    'product': np.nan,
     'active': np.nan,
     'T': np.nan
+}
+empty_diag: Dict[PathLoss, float] = {
+    'product': np.nan,
+    'active': np.nan,
 }
 
 def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
     Dict[PathLoss, float],
     Dict[str, float],
+    Dict[PathLoss, float],
     str | None
 ]:
     is_building = np.isnan(ber_heatmap.grid[point_grid])
-    if is_building: return empty_ber, empty_snr, None
-    if not can_point_receive_signal(ber_heatmap, point_grid): return empty_ber, empty_snr, None
+    if is_building: return empty_ber, empty_snr, empty_diag, None
+    if not can_point_receive_signal(ber_heatmap, point_grid): return empty_ber, empty_snr, empty_diag, None
 
     point: Point = ber_heatmap._point_grid_to_meters(point_grid)
     point_center: Point = ber_heatmap._point_grid_to_meters_center(point_grid)
@@ -841,7 +1201,7 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             channel_gain_from[label] = channel
 
     if not channel_gain_from:
-        return empty_ber, empty_snr, point_label
+        return empty_ber, empty_snr, empty_diag, point_label
 
     # ! mean_power is used only to set the BER as np.nan
     # ! power_from_Ps is not useful
@@ -850,13 +1210,12 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
 
     # Skip if this point is a RIS position
     if point_label is not None and point_label[0] == 'P':
-        return empty_ber, empty_snr, point_label
+        return empty_ber, empty_snr, empty_diag, point_label
 
     num_symbols = globals['num_symbols']
     has_direct_path = distance_from['T'] != np.inf
 
-    # Collect all reachable RIS directly connected to T
-    reachable_ris: List[str] = []
+    total_attens: Dict[str, float] = {}
     for p_label in ber_heatmap.points.keys():
         if p_label[0] != 'P':
             continue
@@ -864,147 +1223,42 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             continue
         if p_label not in channel_gain_from:
             continue
-        if ber_heatmap.parent_tree.get(p_label) == 'T':
-            reachable_ris.append(p_label)
+        yaw_p = ber_heatmap.ris_orientations.get(p_label)
+        leaf_atten = (
+            ris_leg_atten(ber_heatmap.points[p_label], point, yaw_p)
+            if yaw_p is not None else 1.0
+        )
+        total_attens[p_label] = ber_heatmap.chain_attens[p_label] * leaf_atten
 
-    # Check for multi-RIS chains (parent != T) - use fallback loop
-    has_multi_ris_chain = any(
-        p_label[0] == 'P' and
-        distance_from.get(p_label, np.inf) != np.inf and
-        ber_heatmap.parent_tree.get(p_label) != 'T'
-        for p_label in ber_heatmap.points.keys()
-    )
-
-    if not reachable_ris and not has_multi_ris_chain:
-        # NO RIS PATH: Vectorized batch simulation with direct channel only
-        # Skip if B has wrong shape (e.g., grid point coincides with RIS position in channel matrix)
-        if B.shape != (globals['K'], globals['K']):
-            return empty_ber, empty_snr, point_label
-
-        if globals['use_noise_floor']:
-            noise_batch = create_batch_noise_from_noise_floor(globals['K'], num_symbols)
-        else:
-            power_from_T = calculate_channel_power(B)
-            noise_batch = create_batch_noise_from_snr(globals['K'], num_symbols, globals['snr_db'], power_from_T)
-
-        effective_zero = np.zeros((globals['K'], globals['K']), dtype=complex)
-        if has_direct_path:
-            ber_val = simulate_ssk_batch_direct(globals['K'], B, effective_zero, noise_batch, globals['Pt_dbm'])
-        else:
-            ber_val = simulate_ssk_batch_reflection(globals['K'], effective_zero, noise_batch, globals['Pt_dbm'])
-
-        signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
-        noise_power = calculate_signal_power(noise_batch[0])
-        snr_val = 10 * np.log10(signal_power / noise_power) if noise_power > 0 else 0.0
-
-        ber: Dict[PathLoss, float] = {'product': ber_val, 'active': ber_val}
-        snr: Dict[str, float] = {'product': snr_val, 'active': snr_val, 'T': snr_val}
-        return ber, snr, point_label
-
-    if reachable_ris and not has_multi_ris_chain:
-        # VECTORIZED RIS PATH: All RIS directly connected to T
-        # Precompute null spaces and generate batch p vectors for each RIS
-        ris_data: List[Tuple[ndarray, ndarray, ndarray, float]] = []  # (F, H, p_batch, norm_factor)
-
-        for p_label in reachable_ris:
-            F = channel_gain_from[p_label]  # RIS to point (K, N)
-            H = ber_heatmap.channel_graph['T'][p_label]  # T to RIS (N, K)
-            norm_factor = 1.0 / np.max(np.abs(H))  # Active path normalization
-
-            # Get connected receivers for null space
-            connected_Gs: List[ndarray] = []
-            for r_label in ber_heatmap.points.keys():
-                if r_label[0] != 'R':
-                    continue
-                if ber_heatmap.distance_graph[p_label][r_label] == np.inf:
-                    continue
-                connected_Gs.append(ber_heatmap.channel_graph[p_label][r_label])
-
-            null_space_basis = compute_null_space_basis(
-                globals['K'], globals['N'], len(connected_Gs), connected_Gs, H
-            )
-            p_batch = batch_generate_p_vectors(null_space_basis, num_symbols, globals['eta'])
-            ris_data.append((F, H, p_batch, norm_factor))
-
-        # Compute combined effective channel batch from all RIS (product and active)
-        effective_batch_product = np.zeros((num_symbols, globals['K'], globals['K']), dtype=complex)
-        effective_batch_active = np.zeros((num_symbols, globals['K'], globals['K']), dtype=complex)
-        for F, H, p_batch, norm_factor in ris_data:
-            # F @ diag(p) @ H for each symbol
-            PH_batch = p_batch[:, :, None] * H[None, :, :]  # (num_symbols, N, K)
-            contrib = np.einsum('kn,snj->skj', F, PH_batch)
-            effective_batch_product += contrib
-            effective_batch_active += contrib * norm_factor
-
-        # Generate noise batch
-        if globals['use_noise_floor']:
-            noise_batch = create_batch_noise_from_noise_floor(globals['K'], num_symbols)
-        else:
-            power_ref = calculate_channel_power(B) if has_direct_path else calculate_channel_power(effective_batch_product[0])
-            noise_batch = create_batch_noise_from_snr(globals['K'], num_symbols, globals['snr_db'], power_ref)
-
-        # Batch SSK simulation with per-symbol effective channels
-        n_bits = int(np.log2(globals['K']))
-        Pt_mw = 10 ** (globals['Pt_dbm'] / 10)
-        sqrt_Pt = np.sqrt(Pt_mw)
-
-        true_indices = np.random.randint(0, globals['K'], num_symbols)
-
-        def compute_ber_for_batch(effective_batch: ndarray) -> float:
-            if has_direct_path:
-                total_batch = B[None, :, :] + effective_batch
-            else:
-                total_batch = effective_batch
-
-            y_signals = sqrt_Pt * total_batch[np.arange(num_symbols), :, true_indices]
-            y_all = y_signals + noise_batch
-
-            if has_direct_path:
-                references = sqrt_Pt * B
-                diff = y_all[:, None, :] - references.T[None, :, :]
-                distances = np.sum(np.abs(diff) ** 2, axis=2)
-                detected_indices = np.argmin(distances, axis=1)
-            else:
-                energies = np.abs(y_all) ** 2
-                detected_indices = np.argmax(energies, axis=1)
-
-            bit_errors = np.bitwise_xor(true_indices, detected_indices)
-            error_counts = np.array([bin(x).count('1') for x in bit_errors])
-            return np.sum(error_counts) / (num_symbols * n_bits)
-
-        ber_product = compute_ber_for_batch(effective_batch_product)
-        ber_active = compute_ber_for_batch(effective_batch_active)
-
-        noise_power = calculate_signal_power(noise_batch[0])
-        signal_power_product = calculate_signal_power_from_channel_using_ssk(globals['K'], B + effective_batch_product[0], globals['Pt_dbm'])
-        signal_power_active = calculate_signal_power_from_channel_using_ssk(globals['K'], B + effective_batch_active[0], globals['Pt_dbm'])
-        snr_product = 10 * np.log10(signal_power_product / noise_power) if noise_power > 0 else 0.0
-        snr_active = 10 * np.log10(signal_power_active / noise_power) if noise_power > 0 else 0.0
-
-        ber: Dict[PathLoss, float] = {'product': ber_product, 'active': ber_active}
-        snr: Dict[str, float] = {'product': snr_product, 'active': snr_active, 'T': snr_product}
-        return ber, snr, point_label
-
-    # FALLBACK: Multi-RIS chains - use original loop
     errors: Dict[PathLoss, int] = {'product': 0, 'active': 0}
-    snr: Dict[str, float] = {'product': 0.0, 'active': 0.0, 'T': 0.0}
+    snr_accum: Dict[PathLoss, float] = {'product': 0.0, 'active': 0.0}
+    snr_count: Dict[PathLoss, int] = {'product': 0, 'active': 0}
+    diag_accum: Dict[PathLoss, float] = {'product': 0.0, 'active': 0.0}
+    diag_count: Dict[PathLoss, int] = {'product': 0, 'active': 0}
+    snr_T_accum = 0.0
+    snr_T_count = 0
 
     for n in range(num_symbols):
-        Ps, chain_to_last_P, norm_factors = ber_heatmap.get_new_RIS_configurations()
         effective_channel: Dict[PathLoss, ndarray] = {
             'product': np.zeros((globals['K'], globals['K']), dtype=complex),
             'active': np.zeros((globals['K'], globals['K']), dtype=complex)
         }
 
-        for p_label in ber_heatmap.points.keys():
-            if p_label[0] != 'P' or distance_from.get(p_label, np.inf) == np.inf:
-                continue
-            if p_label not in channel_gain_from:
-                continue
+        for p_label, total_atten in total_attens.items():
             F = channel_gain_from[p_label]
-            PH = chain_to_last_P[p_label]
-            effective_channel['product'] += F @ PH
-            effective_channel['active'] += F @ (PH * norm_factors[p_label])
+            PH = ber_heatmap.chain_to_last_P_stack[p_label][n]
+            norm_p = ber_heatmap.norm_factors_stack[p_label][n]
+            effective_channel['product'] += total_atten * (F @ PH)
+            effective_channel['active'] += total_atten * (F @ (PH * norm_p))
+
+        # Diagonality of the RIS effective channel (direct path B excluded):
+        # fraction of channel power on the diagonal, 1.0 = perfectly diagonal.
+        for path_loss in path_loss_types:
+            ch = effective_channel[path_loss]
+            total_power = np.sum(np.abs(ch) ** 2)
+            if total_power > 0:
+                diag_accum[path_loss] += np.sum(np.abs(np.diag(ch)) ** 2) / total_power
+                diag_count[path_loss] += 1
 
         if globals['use_noise_floor']:
             noise = create_random_noise_vector_from_noise_floor(globals['K'])
@@ -1018,8 +1272,46 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
             else:
                 errors[path_loss] += simulate_ssk_transmission_reflection(globals['K'], effective_channel[path_loss], noise, globals['Pt_dbm'])
 
+        noise_power = calculate_signal_power(noise)
+        if noise_power > 0:
+            for path_loss in path_loss_types:
+                total_channel = (B + effective_channel[path_loss]) if has_direct_path else effective_channel[path_loss]
+                signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], total_channel, globals['Pt_dbm'])
+                if signal_power > 0:
+                    snr_accum[path_loss] += 10 * np.log10(signal_power / noise_power)
+                    snr_count[path_loss] += 1
+            if has_direct_path:
+                power_T = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
+                if power_T > 0:
+                    snr_T_accum += 10 * np.log10(power_T / noise_power)
+                    snr_T_count += 1
+
     ber = {pl: errors[pl] / num_symbols for pl in path_loss_types}
-    return ber, snr, point_label
+    snr: Dict[str, float] = {
+        pl: (snr_accum[pl] / snr_count[pl]) if snr_count[pl] > 0 else np.nan
+        for pl in path_loss_types
+    }
+    snr['T'] = (snr_T_accum / snr_T_count) if snr_T_count > 0 else np.nan
+    diag: Dict[PathLoss, float] = {
+        pl: (diag_accum[pl] / diag_count[pl]) if diag_count[pl] > 0 else np.nan
+        for pl in path_loss_types
+    }
+    return ber, snr, diag, point_label
+
+
+def strip_heatmap_for_persist(ber_heatmap: "HeatmapGenerator") -> "HeatmapGenerator":
+    """Shallow copy with the fields that are never read back removed.
+
+    channel_matrix is rebound from its own file on reload; the RIS stacks are
+    compute-only. Kept as one helper so heatmap.py and compress_heatmap_npz.py
+    agree on what is redundant.
+    """
+    copied = copy.copy(ber_heatmap)
+    copied.channel_matrix = None
+    for attr in ('chain_to_last_P_stack', 'norm_factors_stack'):
+        if hasattr(copied, attr):
+            delattr(copied, attr)
+    return copied
 
 
 def ber_heatmap_reflection_simulation(
@@ -1045,8 +1337,36 @@ def ber_heatmap_reflection_simulation(
 
     channel_matrix = load_or_create_channel_matrix(situation)
 
+    os.makedirs(results_folder_pdf, exist_ok=True)
+    if globals['render_power_pdfs']:
+        power_vmin, power_vmax = -100.0, -20.0
+        power_sources = ['T'] + [f'P{i+1}' for i in range(len(ris_points))]
+        for src in power_sources:
+            render_power_heatmap(
+                channel_matrix, situation, source=src,
+                save_path=f"{results_folder_pdf}/{title} - Power from {src}.pdf",
+                title=(fr"$|H|$ from {src}" if src == 'T'
+                       else fr"$|G \cdot I|$ from {src} (no diagonalization, $P = I$)"),
+                vmin=power_vmin, vmax=power_vmax,
+            )
+
+        chain_Ps = _compute_chain_Ps(channel_matrix, situation, globals['eta'])
+        for i, ris_point in enumerate(ris_points):
+            p_label = f'P{i+1}'
+            if p_label not in chain_Ps:
+                print(f"⚠ Skipping GP plot for {p_label}: no chain to T or missing channels")
+                continue
+            gp_matrix = _build_gp_channel_matrix(channel_matrix, ris_point, chain_Ps[p_label])
+            render_power_heatmap(
+                gp_matrix, situation, source=p_label,
+                save_path=f"{results_folder_pdf}/{title} - GP from {p_label}.pdf",
+                title=fr"$|G \cdot P|$ from {p_label} (post-diagonalization, max-gain-fair $P$)",
+                vmin=power_vmin, vmax=power_vmax,
+            )
+
     if not data_already_present:
         ber_heatmap = HeatmapGenerator(situation, channel_matrix)
+        ber_heatmap.precompute_ris_configurations(globals['num_symbols'])
 
         points_list: List[Point] = []
         for y in range(ber_heatmap.grid_height):
@@ -1059,41 +1379,41 @@ def ber_heatmap_reflection_simulation(
                 if og_point in ris_points: continue
                 points_list.append(point)
 
-        def multithread_fn(point: Point):
-            res = process_point(ber_heatmap, point)
-            if res == None: return None
-            ber, snr, point_label = res
-            return point, ber, snr, point_label
-
         if parallel_processing:
             n_processes = min(cpu_count(), max_cpu_count)
-            chunksize = max(1500, len(points_list) // (n_processes * 4))
-            print(f"Using {n_processes} CPU cores (chunksize={chunksize}).")
-            with Pool(processes=n_processes) as pool:
+            print(f"Using {n_processes} CPU cores.")
+            with Pool(processes=n_processes,
+                      initializer=_worker_init,
+                      initargs=(ber_heatmap,)) as pool:
                 results = list(tqdm(
-                    pool.imap(multithread_fn, points_list, chunksize=chunksize),
+                    pool.imap(_worker_process_point, points_list),
                     total=len(points_list),
                     desc="Processing grid points"
                 ))
         else:
             print("Parallel processing is disabled. Processing grid points sequentially.")
+            _worker_init(ber_heatmap)
             results = []
             for point in tqdm(points_list, desc="Processing grid points"):
-                results.append(multithread_fn(point))
+                results.append(_worker_process_point(point))
 
         for res in results:
             if res == None: continue
-            point, ber, snr, point_label = res
+            point, ber, snr, diag, point_label = res
             ber_heatmap.stat_grids['BER path loss product'][point] = ber['product']
             ber_heatmap.stat_grids['BER path loss active'][point] = ber['active']
 
             ber_heatmap.stat_grids['SNR path loss product'][point] = snr['product']
             ber_heatmap.stat_grids['SNR path loss active'][point] = snr['active']
 
-        np.savez(
+            ber_heatmap.stat_grids['Diagonality path loss product'][point] = diag['product']
+            ber_heatmap.stat_grids['Diagonality path loss active'][point] = diag['active']
+
+        ber_heatmap_to_save = strip_heatmap_for_persist(ber_heatmap)
+        np.savez_compressed(
             data_filename,
             globals=np.array([globals], dtype=object),
-            ber_heatmap=np.array([ber_heatmap], dtype=object)
+            ber_heatmap=np.array([ber_heatmap_to_save], dtype=object)
         )
         print(f"Saved data to {data_filename}")
     else:
@@ -1121,11 +1441,15 @@ def ber_heatmap_reflection_simulation(
             if is_building: continue
             # for unreachable points, set the ber to nan
             # todo this is a fix for an old, long generation that put zero instead. Will remove
-            ber_heatmap.stat_grids['BER path loss product'][point] = np.nan 
-            ber_heatmap.stat_grids['BER path loss active'][point] = np.nan 
+            ber_heatmap.stat_grids['BER path loss product'][point] = np.nan
+            ber_heatmap.stat_grids['BER path loss active'][point] = np.nan
 
-            ber_heatmap.stat_grids['SNR path loss product'][point] = np.nan 
-            ber_heatmap.stat_grids['SNR path loss active'][point] = np.nan 
+            ber_heatmap.stat_grids['SNR path loss product'][point] = np.nan
+            ber_heatmap.stat_grids['SNR path loss active'][point] = np.nan
+
+            if 'Diagonality path loss product' in ber_heatmap.stat_grids:
+                ber_heatmap.stat_grids['Diagonality path loss product'][point] = np.nan
+                ber_heatmap.stat_grids['Diagonality path loss active'][point] = np.nan
 
 
     ber_heatmap.visualize(title=f"{title} - BER path loss product", grid=ber_heatmap.stat_grids['BER path loss product'], vmin=0.0, vmax=0.5, label='BER', show_receivers_values=True, show_legend=False)
@@ -1133,6 +1457,10 @@ def ber_heatmap_reflection_simulation(
 
     ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=ber_heatmap.stat_grids['SNR path loss product'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
     ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=ber_heatmap.stat_grids['SNR path loss active'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
+
+    if 'Diagonality path loss product' in ber_heatmap.stat_grids:
+        ber_heatmap.visualize(title=f"{title} - Diagonality path loss product", grid=ber_heatmap.stat_grids['Diagonality path loss product'], vmin=0.0, vmax=1.0, label='Diagonality', show_receivers_values=True, show_legend=False)
+        ber_heatmap.visualize(title=f"{title} - Diagonality path loss active", grid=ber_heatmap.stat_grids['Diagonality path loss active'], vmin=0.0, vmax=1.0, label='Diagonality', show_receivers_values=True, show_legend=False)
     
 
 def main():

@@ -1,7 +1,6 @@
 import argparse
 import os
 
-# Parse --gpu flag BEFORE importing TensorFlow (CUDA_VISIBLE_DEVICES must be set first)
 def _parse_gpu_flag() -> bool:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--gpu', action='store_true')
@@ -10,34 +9,32 @@ def _parse_gpu_flag() -> bool:
 
 _USE_GPU = _parse_gpu_flag()
 
-if not _USE_GPU:
-    os.environ['CUDA_VISIBLE_DEVICES'] = '-1'
-
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
-
 import numpy as np
-import tensorflow as tf # pyright: ignore[reportMissingImports]
 from sionna.rt import load_scene, PlanarArray, Transmitter, Receiver, Camera, PathSolver, mi # pyright: ignore[reportMissingImports]
 import time
 import gc
 import drjit as dr # pyright: ignore[reportMissingImports]
-from typing import Tuple, Dict, List, TypedDict, Optional
+from typing import Tuple, Dict, List, TypedDict
 from tqdm import tqdm
 from heatmap_situations import situations, Situation, Point, Building, ChannelMatrix
 from heatmap_utils import line_intersects_building, is_point_inside_building
 from multiprocess import Pool, cpu_count # pyright: ignore[reportAttributeAccessIssue]
-from sionna_utils import Actor, create_tx_actor, create_ris_actor, create_rx_actor, calculate_orientation
+from sionna_utils import Actor, create_tx_actor, create_ris_actor, create_rx_actor, calculate_orientation, resolve_ris_yaw
 
-if not _USE_GPU:
-    tf.config.set_visible_devices([], 'GPU')
+if _USE_GPU:
+    try:
+        dr.set_backend('cuda')
+        print("Dr.Jit backend set to CUDA")
+    except Exception as e:
+        print(f"Could not set Dr.Jit backend to CUDA ({e}); falling back to CPU")
+        dr.set_backend('cpu')
+else:
     try:
         dr.set_backend('cpu')
         print("Dr.Jit backend set to CPU")
     except Exception:
         print("Could not set Dr.Jit backend to CPU, continuing...")
     print("CPU mode enabled (use --gpu for GPU acceleration)")
-else:
-    print("GPU mode enabled")
 
 
 dr.set_expand_threshold(1024 * 1024 * 1024)
@@ -52,6 +49,8 @@ class SionnaGlobals(TypedDict):
     diffuse_reflection: bool
     refraction: bool
     seed: int
+    samples_per_src: int
+    max_num_paths_per_src: int
 
 
 sionna_globals: SionnaGlobals = {
@@ -63,6 +62,8 @@ sionna_globals: SionnaGlobals = {
     'diffuse_reflection': False,
     'refraction': True,
     'seed': 42,
+    'samples_per_src': 100_000,
+    'max_num_paths_per_src': 100_000,
 }
 
 
@@ -92,31 +93,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument('--no_refraction', dest='refraction', action='store_false', help='Disable refraction')
     parser.set_defaults(refraction=None)
     parser.add_argument('--seed', type=int, help='Random seed for path solver')
+    parser.add_argument('--samples_per_src', type=int,
+                        help='Path solver Monte-Carlo samples per source (default 100k; lower if OOM)')
+    parser.add_argument('--max_num_paths_per_src', type=int,
+                        help='Path solver buffer capacity per source — dominant VRAM lever '
+                             '(default 100k; Sionna default is 1M; lower if OOM)')
     parser.add_argument('--gpu', action='store_true', help='Enable GPU acceleration (default: CPU)')
-    parser.add_argument('--subsquare', type=str, default=None,
-                        help='Limit computation to subsquare: x,y,width,height in real coordinates (e.g., 4,4,8,8)')
 
     return parser.parse_args()
-
-
-Subsquare = Tuple[float, float, float, float]
-
-
-def parse_subsquare(subsquare_str: Optional[str]) -> Optional[Subsquare]:
-    if subsquare_str is None:
-        return None
-    parts = subsquare_str.split(',')
-    if len(parts) != 4:
-        raise ValueError("subsquare must be x,y,width,height (e.g., 4,4,8,8)")
-    x, y, width, height = (float(p) for p in parts)
-    return (x, y, width, height)
-
-
-def is_point_in_subsquare(point: Point, subsquare: Optional[Subsquare]) -> bool:
-    if subsquare is None:
-        return True
-    x, y, width, height = subsquare
-    return x <= point['x'] < x + width and y <= point['y'] < y + height
 
 
 def update_globals_from_args(args: argparse.Namespace) -> None:
@@ -139,39 +123,97 @@ def update_globals_from_args(args: argparse.Namespace) -> None:
         sionna_globals['refraction'] = args.refraction
     if args.seed is not None:
         sionna_globals['seed'] = args.seed
+    if args.samples_per_src is not None:
+        sionna_globals['samples_per_src'] = args.samples_per_src
+    if args.max_num_paths_per_src is not None:
+        sionna_globals['max_num_paths_per_src'] = args.max_num_paths_per_src
 
 
-def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor) -> np.ndarray:
-    """Compute channel matrix between transmitter and receiver."""
-    scene.tx_array = PlanarArray(
-        num_rows=tx.rows,
-        num_cols=tx.cols,
-        vertical_spacing=0.5,
-        horizontal_spacing=0.5,
-        pattern="iso",
-        polarization="V"
-    )
+MAX_TX_ANT_PER_CALL = 144
+MAX_RX_ANT_PER_CALL = 144
+SCENE_FREQUENCY_HZ = 3.5e9
+SPEED_OF_LIGHT = 299792458.0
 
+
+def _is_oom_exception(exc: BaseException) -> bool:
+    """Walk the __cause__/__context__ chain. Dr.Jit wraps OOMs in a generic
+    dr.while_loop() RuntimeError, so the underlying jit_malloc message lives
+    in the cause, not in str(exc) of the top-level exception."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        msg = str(exc)
+        if "jit_malloc" in msg or "out of memory" in msg.lower():
+            return True
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def _make_array_chunks(actor: Actor, max_per_call: int, lam: float):
+    """Split an actor's PlanarArray into sub-arrays of at most `max_per_call`
+    elements. Each sub-array is positioned at the centroid of the elements it
+    represents (offset from the actor's center along the array's local axis).
+
+    Local frame of a PlanarArray (Sionna RT): num_rows runs along local +z,
+    num_cols runs along local +y, normal is local +x. With yaw-only orientation
+    (pitch=roll=0 for our actors per sionna_utils), world axes are:
+      local +z → (0, 0, 1)
+      local +y → (-sin yaw, cos yaw, 0)
+
+    Splits along the longer axis. Returns a list of
+    (num_rows, num_cols, position_world) tuples.
+    """
+    n_total = actor.rows * actor.cols
+    if n_total <= max_per_call:
+        return [(actor.rows, actor.cols, list(actor.position))]
+
+    yaw = actor.orientation[0]
+    pos = np.array(actor.position, dtype=float)
+
+    if actor.rows >= actor.cols:
+        per_chunk_rows = max(1, max_per_call // actor.cols)
+        axis = np.array([0.0, 0.0, 1.0])
+        size = actor.rows
+        fixed_dim = actor.cols
+        split_along_rows = True
+    else:
+        per_chunk_cols = max(1, max_per_call // actor.rows)
+        axis = np.array([-np.sin(yaw), np.cos(yaw), 0.0])
+        size = actor.cols
+        fixed_dim = actor.rows
+        split_along_rows = False
+        per_chunk_rows = per_chunk_cols  # alias for the loop below
+
+    chunks = []
+    for s in range(0, size, per_chunk_rows):
+        e = min(s + per_chunk_rows, size) - 1
+        chunk_len = e - s + 1
+        centroid_offset = ((s + e) / 2.0 - (size - 1) / 2.0) * 0.5 * lam
+        sub_pos = pos + centroid_offset * axis
+        if split_along_rows:
+            chunks.append((chunk_len, fixed_dim, sub_pos.tolist()))
+        else:
+            chunks.append((fixed_dim, chunk_len, sub_pos.tolist()))
+    return chunks
+
+
+def _run_path_solver_chunk(scene, p_solver: PathSolver, rx_name: str,
+                           num_rows: int, num_cols: int,
+                           rx_position, rx_orient) -> np.ndarray:
+    """Set the scene rx_array, add a Receiver, run the solver, return h_chunk
+    of shape (num_rows*num_cols, tx_ant), and clean up the receiver."""
     scene.rx_array = PlanarArray(
-        num_rows=rx.rows,
-        num_cols=rx.cols,
+        num_rows=num_rows,
+        num_cols=num_cols,
         vertical_spacing=0.5,
         horizontal_spacing=0.5,
         pattern="iso",
         polarization="V"
     )
-
-    tx_pos = [float(x) for x in tx.position]
-    tx_orient = [float(x) for x in tx.orientation]
-    rx_pos = [float(x) for x in rx.position]
-    rx_orient = [float(x) for x in rx.orientation]
-
-    tx_obj = Transmitter(tx.name, position=mi.Point3f(tx_pos), orientation=mi.Point3f(tx_orient))
-    rx_obj = Receiver(rx.name, position=mi.Point3f(rx_pos), orientation=mi.Point3f(rx_orient))
-    scene.add(tx_obj)
+    rx_obj = Receiver(rx_name,
+                      position=mi.Point3f([float(p) for p in rx_position]),
+                      orientation=mi.Point3f(rx_orient))
     scene.add(rx_obj)
-
-    p_solver = PathSolver()
 
     paths = p_solver(
         scene=scene,
@@ -181,26 +223,74 @@ def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor) -> np.ndarray:
         diffuse_reflection=sionna_globals['diffuse_reflection'],
         refraction=sionna_globals['refraction'],
         synthetic_array=False,
-        seed=sionna_globals['seed']
+        seed=sionna_globals['seed'],
+        samples_per_src=sionna_globals['samples_per_src'],
+        max_num_paths_per_src=sionna_globals['max_num_paths_per_src'],
     )
 
     a, tau = paths.cir(normalize_delays=True, out_type="numpy")
-    h = tf.reduce_sum(a, axis=-2)
-    h = tf.squeeze(h)
-    h_numpy = h.numpy()
-    # Ensure 2D output (rx_ant, tx_ant) - squeeze may not remove all dims if batch>1
+    h = np.sum(a, axis=-2)
+    h_chunk = np.squeeze(h)
+    if h_chunk.ndim == 1:
+        # squeeze collapsed rx_ant=1; restore (1, tx_ant)
+        h_chunk = h_chunk[np.newaxis, :]
+    elif h_chunk.ndim > 2:
+        h_chunk = h_chunk.reshape(h_chunk.shape[-2], h_chunk.shape[-1])
+
+    scene.remove(rx_name)
+    del paths, a, tau, h, rx_obj
+    return h_chunk
+
+
+def compute_channel_matrix(scene, my_cam, tx: Actor, rx: Actor, p_solver: PathSolver) -> np.ndarray:
+    """Compute channel matrix between transmitter and receiver.
+
+    The path solver allocates buffers proportional to tx_ant × rx_ant ×
+    samples_per_src. For large arrays (24×24 RIS = 576 antennas) this blows
+    past 16 GB VRAM regardless of which side is large. We split both tx and
+    rx arrays into sub-arrays of at most MAX_*_ANT_PER_CALL elements,
+    position each sub-array at the centroid of its elements, run the solver
+    for each (tx_chunk, rx_chunk) pair, and assemble the full channel matrix.
+    """
+    lam = SPEED_OF_LIGHT / SCENE_FREQUENCY_HZ
+    tx_chunks = _make_array_chunks(tx, MAX_TX_ANT_PER_CALL, lam)
+    rx_chunks = _make_array_chunks(rx, MAX_RX_ANT_PER_CALL, lam)
+
+    tx_orient = [float(x) for x in tx.orientation]
+    rx_orient = [float(x) for x in rx.orientation]
+
+    cols_blocks: List[np.ndarray] = []
+    for tx_rows, tx_cols, tx_position in tx_chunks:
+        scene.tx_array = PlanarArray(
+            num_rows=tx_rows,
+            num_cols=tx_cols,
+            vertical_spacing=0.5,
+            horizontal_spacing=0.5,
+            pattern="iso",
+            polarization="V"
+        )
+        tx_obj = Transmitter(tx.name,
+                             position=mi.Point3f([float(p) for p in tx_position]),
+                             orientation=mi.Point3f(tx_orient))
+        scene.add(tx_obj)
+
+        rows_blocks: List[np.ndarray] = []
+        for rx_rows, rx_cols, rx_position in rx_chunks:
+            h_chunk = _run_path_solver_chunk(scene, p_solver, rx.name,
+                                             rx_rows, rx_cols, rx_position,
+                                             rx_orient)
+            rows_blocks.append(h_chunk)
+        h_for_tx_chunk = np.concatenate(rows_blocks, axis=0)
+        cols_blocks.append(h_for_tx_chunk)
+
+        scene.remove(tx.name)
+        del tx_obj
+
+    h_numpy = np.concatenate(cols_blocks, axis=1)
+
     if h_numpy.ndim > 2:
         print(f"Warning: Expected channel matrix to be 2D, but got shape {h_numpy.shape}. Attempting to reshape.")
-        h_numpy = h_numpy.reshape(h_numpy.shape[-2], h_numpy.shape[-1]) 
-
-    scene.remove(tx.name)
-    scene.remove(rx.name)
-
-    del paths, a, tau, h, tx_obj, rx_obj, p_solver
-    dr.sync_thread()
-    tf.keras.backend.clear_session()
-    dr.flush_malloc_cache()
-    gc.collect()
+        h_numpy = h_numpy.reshape(h_numpy.shape[-2], h_numpy.shape[-1])
 
     return h_numpy
 
@@ -220,7 +310,7 @@ def save_checkpoint(channel_matrix: ChannelMatrix, processed_indices: set, check
         channel_matrix=np.array([channel_matrix], dtype=object),
         processed_indices=np.array(list(processed_indices))
     )
-    print(f"\n✓ Checkpoint saved: {len(processed_indices)} grid points processed")
+    # print(f"\n✓ Checkpoint saved: {len(processed_indices)} grid points processed")
 
 
 def load_checkpoint(checkpoint_path: str) -> Tuple[ChannelMatrix | None, set]:
@@ -242,7 +332,7 @@ def load_checkpoint(checkpoint_path: str) -> Tuple[ChannelMatrix | None, set]:
 CHECKPOINT_INTERVAL = 500  # Save every N grid points
 
 
-def compute_channels_for_scenario(situation: Situation, output_dir: str, subsquare: Optional[Subsquare] = None) -> ChannelMatrix | None:
+def compute_channels_for_scenario(situation: Situation, output_dir: str) -> ChannelMatrix | None:
     """Compute all channel matrices for a single scenario."""
     global sionna_globals
     K = sionna_globals['K']
@@ -264,9 +354,10 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
 
     print(f"Loading scene: {scene_path}")
     scene = load_scene(scene_path)
-    scene.frequency = 3.5e9
+    scene.frequency = SCENE_FREQUENCY_HZ
     my_cam = Camera(position=mi.Point3f([situation['width']/2, situation['height']/2, 30]),
                    look_at=[situation['width']/2, situation['height']/2, 0])
+    p_solver = PathSolver()
 
     grid_width = int(situation['width'] / situation['resolution'])
     grid_height = int(situation['height'] / situation['resolution'])
@@ -313,16 +404,16 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     print("Computing point-to-point channels...")
     print(f"{'='*60}")
 
-    actor_T = create_tx_actor(transmitter, ris_points, receivers, K)
+    actor_T = create_tx_actor(transmitter, ris_points, receivers, K, buildings)
 
     actors_P = []
     for i, ris_point in enumerate(ris_points):
-        visible_receivers = [r for r in receivers if not line_intersects_building(buildings, ris_point, r)]
-        actors_P.append(create_ris_actor(f'P{i+1}', ris_point, transmitter, visible_receivers, N))
+        yaw_rad = resolve_ris_yaw(situation, i, ris_point, transmitter, receivers)
+        actors_P.append(create_ris_actor(f'P{i+1}', ris_point, yaw_rad, N))
 
     actors_R = []
     for i, receiver in enumerate(receivers):
-        actors_R.append(create_rx_actor(f'R{i+1}', receiver, ris_points, transmitter, K))
+        actors_R.append(create_rx_actor(f'R{i+1}', receiver, ris_points, transmitter, K, buildings))
 
     print(f"\n{'='*60}")
     print("Computing channels from sources to all grid points...")
@@ -339,10 +430,9 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                           int(receiver['y'] / situation['resolution']), 
                           receiver))
     
-    # Then add all grid points (special points always included, regardless of subsquare)
+    # Then add all grid points (special points already added above)
     special_coords = {(p['x'], p['y']) for p in ris_points + receivers}
     skipped_inside_building = 0
-    skipped_outside_subsquare = 0
     for y in range(grid_height):
         for x in range(grid_width):
             point: Point = {
@@ -354,9 +444,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                 continue
             if (point['x'], point['y']) in special_coords:
                 continue
-            if not is_point_in_subsquare(point, subsquare):
-                skipped_outside_subsquare += 1
-                continue
             grid_points.append((x, y, point))
 
     source_actors: List[Actor] = [actor_T] + actors_P
@@ -365,8 +452,6 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     remaining_points = len(grid_points) - len(processed_indices)
     print(f"Processing {len(source_actors)} sources × {len(grid_points)} grid points = {len(source_actors) * len(grid_points)} channels")
     print(f"(Skipped {skipped_inside_building} points inside buildings)")
-    if subsquare is not None:
-        print(f"(Skipped {skipped_outside_subsquare} points outside subsquare {subsquare})")
     if processed_indices:
         print(f"(Resuming: {len(processed_indices)} already processed, {remaining_points} remaining)")
     print(f"Sources: {[sa.name for sa in source_actors]}")
@@ -418,6 +503,8 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
 
         for source_actor, source_point in zip(source_actors, source_points):
             source_name = source_actor.name
+            if source_point['x'] == point['x'] and source_point['y'] == point['y']:
+                continue
             channel_stats['total_attempted'] += 1
             channel_stats['by_source'][source_name]['attempted'] += 1
 
@@ -427,7 +514,7 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                 continue
 
             try:
-                channel = compute_channel_matrix(scene, my_cam, source_actor, grid_actor)
+                channel = compute_channel_matrix(scene, my_cam, source_actor, grid_actor, p_solver)
                 channel_matrix.set(source_point, point, channel)
 
                 # Log channel power
@@ -440,13 +527,20 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                     'dest': (grid_x, grid_y),
                     'power': channel_power
                 })
-
-                del scene
-                gc.collect()
-                scene = load_scene(scene_path)
-                scene.frequency = 3.5e9
             except Exception as e:
                 import traceback
+                if _is_oom_exception(e):
+                    print(f"\n{'='*60}")
+                    print(f"FATAL: Dr.Jit out of memory at {source_name}→Grid_{grid_x}_{grid_y}")
+                    print(f"Source: {source_actor.name} at {source_point}, array={source_actor.rows}x{source_actor.cols}")
+                    print(f"Dest: Grid_{grid_x}_{grid_y} at ({point['x']},{point['y']}), array={grid_actor.rows}x{grid_actor.cols}")
+                    print(f"Top-level exception: {type(e).__name__}: {e}")
+                    print(f"Underlying cause walked via __cause__/__context__")
+                    print(f"Hint: lower --max_num_paths_per_src (current {sionna_globals['max_num_paths_per_src']}) "
+                          f"or --samples_per_src (current {sionna_globals['samples_per_src']}), "
+                          f"or reduce MAX_*_ANT_PER_CALL (current {MAX_TX_ANT_PER_CALL}/{MAX_RX_ANT_PER_CALL})")
+                    print(f"{'='*60}")
+                    raise
                 channel_stats['total_failed'] += 1
                 channel_stats['by_source'][source_name]['failed'] += 1
 
@@ -468,14 +562,12 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
                     traceback.print_exc()
                     print(f"{'='*60}\n")
 
-                # Reload scene after error to ensure clean state
-                try:
-                    del scene
-                except:
-                    pass
-                gc.collect()
-                scene = load_scene(scene_path)
-                scene.frequency = 3.5e9
+                # Ensure the actors are removed so the scene stays clean for the next iteration
+                for actor_name in (source_actor.name, grid_actor.name):
+                    try:
+                        scene.remove(actor_name)
+                    except Exception:
+                        pass
 
         # Mark this grid point as processed and check for checkpoint
         processed_indices.add(grid_idx)
@@ -489,7 +581,9 @@ def compute_channels_for_scenario(situation: Situation, output_dir: str, subsqua
     if points_since_checkpoint > 0:
         save_checkpoint(channel_matrix, processed_indices, checkpoint_path)
 
-    del scene
+    del scene, p_solver
+    dr.sync_thread()
+    dr.flush_malloc_cache()
     gc.collect()
 
     # Print comprehensive channel generation summary
@@ -603,9 +697,6 @@ def main():
     args = parse_args()
     update_globals_from_args(args)
 
-    # Parse subsquare parameter
-    subsquare = parse_subsquare(args.subsquare)
-
     # Compute output directory with parameters in name
     output_dir = (
         f"heatmap/channel_matrices_K{sionna_globals['K']}_N{sionna_globals['N']}"
@@ -625,7 +716,6 @@ def main():
     print(f"  diffuse_reflection: {sionna_globals['diffuse_reflection']}")
     print(f"  refraction: {sionna_globals['refraction']}")
     print(f"  seed: {sionna_globals['seed']}")
-    print(f"  subsquare: {subsquare if subsquare else 'None (full map)'}")
     print(f"  Output directory: {output_dir}")
     print(f"  File pattern: sionna_channels_<situation>_K{sionna_globals['K']}_N{sionna_globals['N']}_...npz")
     print("="*60)
@@ -643,18 +733,18 @@ def main():
             f"sionna_channels_{simulation_name}_K{sionna_globals['K']}_N{sionna_globals['N']}"
             f"_depth{sionna_globals['max_depth']}_los{sionna_globals['los']}.npz"
         )
-        if os.path.exists(individual_file):
+        if os.path.exists(individual_file) and not situation['force_recompute']:
             print(f"\nSkipping {simulation_name} (file already exists: {individual_file})")
             processed_scenarios.append(simulation_name)
             continue
 
-        channel_matrix = compute_channels_for_scenario(situation, output_dir, subsquare)
+        channel_matrix = compute_channels_for_scenario(situation, output_dir)
         if channel_matrix is not None:
             print(f"\n{'='*60}")
             print(f"Saving results for {simulation_name}...")
             print(f"{'='*60}")
 
-            np.savez(
+            np.savez_compressed(
                 individual_file,
                 channel_matrix=np.array([channel_matrix], dtype=object)
             )

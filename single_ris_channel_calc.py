@@ -1,16 +1,10 @@
 import numpy as np
-import tensorflow as tf
 from sionna.rt import load_scene, PlanarArray, Transmitter, Receiver, Camera, PathSolver, mi
 import time
 from typing import Tuple, TypedDict
 from diagonalization import calculate_ris_reflection_matrice, verify_matrix_is_diagonal, print_effective_channel
 import gc
 import drjit as dr
-import os
-
-os.environ['CUDA_VISIBLE_DEVICES'] = '-1' # proviamo ad usare direttamente la cpu
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'  # per evitare i messaggi di warning continui  
-tf.config.set_visible_devices([], 'GPU')  
 
 dr.set_expand_threshold(1024 * 1024 * 1024)  # setta la memoria massima che Dr.Jit può usare, in questo caso 1GB
 
@@ -18,7 +12,7 @@ dr.set_expand_threshold(1024 * 1024 * 1024)  # setta la memoria massima che Dr.J
 try:
     dr.set_backend('cpu')
     print("Dr.Jit backend set to CPU")
-except:
+except Exception:
     print("Could not set Dr.Jit backend to CPU, continuing...")
 
 no_preview = True
@@ -121,9 +115,8 @@ def compute_channel_matrix(
     a, tau = paths.cir(normalize_delays=True, out_type="numpy")
 
     # Sum over paths to get channel matrix H
-    h = tf.reduce_sum(a, axis=-2)
-    h = tf.squeeze(h)
-    h_numpy = h.numpy()
+    h = np.sum(a, axis=-2)
+    h_numpy = np.squeeze(h)
 
     elapsed_time = time.time() - start_time
 
@@ -144,21 +137,13 @@ def compute_channel_matrix(
 
     # Force synchronization - wait for GPU operations to complete
     dr.sync_thread()
-
-    # cancella la sessione di tensorflow?? può liberare spazio
-    tf.keras.backend.clear_session()
     dr.flush_malloc_cache()
-    gc.collect()
-
-    # cancella il grafo di tensorflow?? può liberare spazio
-    tf.compat.v1.reset_default_graph()
-    tf.keras.backend.clear_session()
     for _ in range(3):
         gc.collect()
-    
+
     # Additional wait to ensure async cleanup completes
     import time as time_module
-    time_module.sleep(0.5) 
+    time_module.sleep(0.5)
 
     return h_numpy
 
