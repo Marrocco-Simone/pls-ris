@@ -767,12 +767,7 @@ class HeatmapGenerator(Heatmap):
             'SNR path loss active': Grid(self.grid_width, self.grid_height),
             'Diagonality path loss product': Grid(self.grid_width, self.grid_height),
             'Diagonality path loss active': Grid(self.grid_width, self.grid_height),
-            # todo snr from T and RISs
-            # 'SNR from T': Grid(self.grid_width, self.grid_height),
         }
-        # todo snr from T and RISs
-        # for i in range(self.M):
-        #     self.stat_grids[f'SNR from P{i+1}'] = Grid(self.grid_width, self.grid_height)
 
         for building in self.buildings:
             grid_building: Building = {
@@ -1419,6 +1414,43 @@ def strip_heatmap_for_persist(ber_heatmap: "HeatmapGenerator") -> "HeatmapGenera
     return copied
 
 
+def visualize_ber_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
+    """Render the two BER PDFs (fixed 0..0.5 scale, shared legend files).
+
+    Also used by regenerate_pdfs.py to re-render existing results,
+    guaranteeing identical output without re-simulation.
+    """
+    ber_heatmap.visualize(title=f"{title} - BER path loss product", grid=ber_heatmap.stat_grids['BER path loss product'], vmin=0.0, vmax=0.5, label='BER', show_receivers_values=True, show_legend=False)
+    ber_heatmap.visualize(title=f"{title} - BER path loss active", grid=ber_heatmap.stat_grids['BER path loss active'], vmin=0.0, vmax=0.5, label='BER', show_receivers_values=True, show_legend=False)
+
+
+def visualize_snr_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
+    """Render the two SNR PDFs: dynamic color scale (2-98 percentile of the
+    data) with afmhot (black = low SNR) and an embedded colorbar. A fixed
+    -200..100 dB scale flattens away the destructive nulls the diagonalization
+    carves toward the receivers; the fitted scale keeps them visible.
+
+    Also used by regenerate_pdfs.py to re-render existing results,
+    guaranteeing identical output without re-simulation.
+    """
+    def _fitted_range(grid: Grid) -> tuple[float, float] | None:
+        """2-98 percentile range of the finite grid values (None if empty/flat)."""
+        vals = np.asarray(grid.grid, dtype=float)
+        vals = vals[np.isfinite(vals)]
+        if vals.size == 0:
+            return None
+        lo, hi = np.percentile(vals, [2, 98])
+        return (float(lo), float(hi)) if hi > lo else None
+
+    snr_product_range = _fitted_range(ber_heatmap.stat_grids['SNR path loss product'])
+    if snr_product_range is not None:
+        ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=ber_heatmap.stat_grids['SNR path loss product'], cmap='afmhot', vmin=snr_product_range[0], vmax=snr_product_range[1], label='SNR', point_color='deepskyblue', show_receivers_values=True, show_legend=True)
+
+    snr_active_range = _fitted_range(ber_heatmap.stat_grids['SNR path loss active'])
+    if snr_active_range is not None:
+        ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=ber_heatmap.stat_grids['SNR path loss active'], cmap='afmhot', vmin=snr_active_range[0], vmax=snr_active_range[1], label='SNR', point_color='deepskyblue', show_receivers_values=True, show_legend=True)
+
+
 def ber_heatmap_reflection_simulation(
         situation: Situation
 ):
@@ -1557,11 +1589,8 @@ def ber_heatmap_reflection_simulation(
                 ber_heatmap.stat_grids['Diagonality path loss active'][point] = np.nan
 
 
-    ber_heatmap.visualize(title=f"{title} - BER path loss product", grid=ber_heatmap.stat_grids['BER path loss product'], vmin=0.0, vmax=0.5, label='BER', show_receivers_values=True, show_legend=False)
-    ber_heatmap.visualize(title=f"{title} - BER path loss active", grid=ber_heatmap.stat_grids['BER path loss active'], vmin=0.0, vmax=0.5, label='BER', show_receivers_values=True, show_legend=False)
-
-    ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=ber_heatmap.stat_grids['SNR path loss product'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
-    ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=ber_heatmap.stat_grids['SNR path loss active'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
+    visualize_ber_maps(ber_heatmap, title)
+    visualize_snr_maps(ber_heatmap, title)
 
     if 'Diagonality path loss product' in ber_heatmap.stat_grids:
         ber_heatmap.visualize(title=f"{title} - Diagonality path loss product", grid=ber_heatmap.stat_grids['Diagonality path loss product'], vmin=0.0, vmax=1.0, label='Diagonality', show_receivers_values=True, show_legend=False)
