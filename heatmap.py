@@ -1454,11 +1454,11 @@ def visualize_snr_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
 
     product_range = _fitted_range(snr_product)
     if product_range is not None:
-        ber_heatmap.visualize(title=f"{title} - SNR dynamic path loss product", grid=snr_product, cmap='afmhot', vmin=product_range[0], vmax=product_range[1], label='SNR', point_color='deepskyblue', show_receivers_values=True, show_legend=True)
+        ber_heatmap.visualize(title=f"{title} - SNR dynamic path loss product", grid=snr_product, cmap='afmhot', vmin=product_range[0], vmax=product_range[1], label='SNR', show_receivers_values=True, show_legend=True)
 
     active_range = _fitted_range(snr_active)
     if active_range is not None:
-        ber_heatmap.visualize(title=f"{title} - SNR dynamic path loss active", grid=snr_active, cmap='afmhot', vmin=active_range[0], vmax=active_range[1], label='SNR', point_color='deepskyblue', show_receivers_values=True, show_legend=True)
+        ber_heatmap.visualize(title=f"{title} - SNR dynamic path loss active", grid=snr_active, cmap='afmhot', vmin=active_range[0], vmax=active_range[1], label='SNR', show_receivers_values=True, show_legend=True)
 
 
 def ber_heatmap_reflection_simulation(
