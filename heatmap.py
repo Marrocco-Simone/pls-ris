@@ -1425,13 +1425,40 @@ def visualize_ber_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
 
 
 def visualize_snr_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
-    """Render the two SNR PDFs (fixed -200..100 dB scale, shared legend files).
+    """Render the SNR PDFs, in two styles per path loss model:
+
+    - "SNR path loss {product,active}": fixed -200..100 dB scale, shared
+      legend files;
+    - "SNR dynamic path loss {product,active}": afmhot (black = low SNR) with
+      the color scale fitted to the 2-98 percentile of the data and an
+      embedded colorbar, keeping visible the destructive nulls / shadow cones
+      that the fixed scale flattens away.
 
     Also used by regenerate_pdfs.py to re-render existing results,
     guaranteeing identical output without re-simulation.
     """
-    ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=ber_heatmap.stat_grids['SNR path loss product'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
-    ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=ber_heatmap.stat_grids['SNR path loss active'], label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
+    def _fitted_range(grid: Grid) -> tuple[float, float] | None:
+        """2-98 percentile range of the finite grid values (None if empty/flat)."""
+        vals = np.asarray(grid.grid, dtype=float)
+        vals = vals[np.isfinite(vals)]
+        if vals.size == 0:
+            return None
+        lo, hi = np.percentile(vals, [2, 98])
+        return (float(lo), float(hi)) if hi > lo else None
+
+    snr_product = ber_heatmap.stat_grids['SNR path loss product']
+    snr_active = ber_heatmap.stat_grids['SNR path loss active']
+
+    ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=snr_product, label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
+    ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=snr_active, label='SNR', show_receivers_values=True, show_legend=False, vmin=-200.0, vmax=100.0)
+
+    product_range = _fitted_range(snr_product)
+    if product_range is not None:
+        ber_heatmap.visualize(title=f"{title} - SNR dynamic path loss product", grid=snr_product, cmap='afmhot', vmin=product_range[0], vmax=product_range[1], label='SNR', point_color='deepskyblue', show_receivers_values=True, show_legend=True)
+
+    active_range = _fitted_range(snr_active)
+    if active_range is not None:
+        ber_heatmap.visualize(title=f"{title} - SNR dynamic path loss active", grid=snr_active, cmap='afmhot', vmin=active_range[0], vmax=active_range[1], label='SNR', point_color='deepskyblue', show_receivers_values=True, show_legend=True)
 
 
 def ber_heatmap_reflection_simulation(
