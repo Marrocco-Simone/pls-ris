@@ -1213,7 +1213,7 @@ class HeatmapGenerator(Heatmap):
 
         try:
             plt.savefig(f"{results_folder_pdf}/{title}.pdf", dpi=300, format='pdf', bbox_inches='tight')
-            print(f"Saved {title}.pdf")
+            print(f"Saved {results_folder_pdf}/{title}.pdf")
         except RuntimeError as e:
             if "latex could not be found" in str(e):
                 print(f"Warning: LaTeX rendering failed, retrying with default font for {title}.pdf")
