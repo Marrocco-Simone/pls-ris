@@ -328,17 +328,23 @@ def _eval_cell(cell):
 
 
 def render_zoom(ber: np.ndarray, half_lam: float, out_path: str) -> None:
+    # configure_latex() (run by HeatmapGenerator's scenario render) sets large
+    # global font sizes; use explicit sizes here so the ticks stay readable.
     fig, ax = plt.subplots(figsize=(5, 4.2))
     cmap = plt.get_cmap('viridis').copy()
     cmap.set_bad(color='gray')
     im = ax.imshow(ber, origin='lower', cmap=cmap, vmin=0.0, vmax=0.5,
                    extent=(-half_lam, half_lam, -half_lam, half_lam))
-    ax.set_xlabel(r'$x$ offset from receiver ($\lambda$)')
-    ax.set_ylabel(r'$y$ offset from receiver ($\lambda$)')
-    ax.set_xticks(np.arange(-np.floor(half_lam * 2) / 2, half_lam + 0.01, 0.5))
-    ax.set_yticks(np.arange(-np.floor(half_lam * 2) / 2, half_lam + 0.01, 0.5))
+    ax.set_xlabel(r'$x$ offset from receiver ($\lambda$)', fontsize=14)
+    ax.set_ylabel(r'$y$ offset from receiver ($\lambda$)', fontsize=14)
+    ticks = np.arange(-np.floor(half_lam * 2) / 2, half_lam + 0.01, 0.5)
+    ax.set_xticks(ticks)
+    ax.set_yticks(ticks)
+    ax.tick_params(labelsize=12)
     ax.grid(True, color='white', alpha=0.25, linewidth=0.5)
-    fig.colorbar(im, ax=ax, label='BER')
+    cbar = fig.colorbar(im, ax=ax, ticks=np.arange(0.0, 0.51, 0.1))
+    cbar.set_label('BER', fontsize=14)
+    cbar.ax.tick_params(labelsize=12)
     fig.tight_layout()
     fig.savefig(out_path, format='pdf', bbox_inches='tight')
     plt.close(fig)
@@ -348,6 +354,29 @@ def render_zoom(ber: np.ndarray, half_lam: float, out_path: str) -> None:
 def run_scenario(situation: Situation, half_lam: float, step_lam: float) -> None:
     name = situation['simulation_name']
     print(f"\n{'=' * 60}\nScenario: {name}\n{'=' * 60}")
+
+    title = (f"{name} (K = {hm.globals['K']}, N = {hm.globals['N']}) - "
+             f"BER zoom R1 symbols{hm.globals['num_symbols']}")
+    result_file = os.path.join(OUT_DIR, f'{title}.npz')
+    # Runs before the symbols tag existed saved the same data under this name.
+    legacy_file = os.path.join(
+        OUT_DIR, f"{name} (K = {hm.globals['K']}, N = {hm.globals['N']}) - BER zoom R1.npz")
+
+    for candidate in (result_file, legacy_file):
+        if not os.path.exists(candidate):
+            continue
+        data = np.load(candidate)
+        if int(data['num_symbols']) != hm.globals['num_symbols']:
+            continue
+        print(f'Result data found ({candidate}); re-rendering the PDFs only.')
+        half_saved = float(data['offsets_m'].max() / data['lambda_m'])
+        for pl in ('product', 'active'):
+            out_path = os.path.join(OUT_DIR, f'{title} path loss {pl}.pdf')
+            render_zoom(data[f'ber_{pl}'], half_saved, out_path)
+        if candidate == legacy_file:
+            np.savez_compressed(result_file, **{k: data[k] for k in data.files})
+            print(f'Copied result data to {result_file}')
+        return
 
     fixed = load_or_compute_fixed_channels(situation)
     offsets = fine_grid_offsets(half_lam, step_lam)
@@ -375,11 +404,10 @@ def run_scenario(situation: Situation, half_lam: float, step_lam: float) -> None
             for pl in ('product', 'active'):
                 ber[pl][j, i] = res[pl]
 
-    title = f"{name} (K = {hm.globals['K']}, N = {hm.globals['N']})"
     for pl in ('product', 'active'):
-        out_path = os.path.join(OUT_DIR, f'{title} - BER zoom R1 path loss {pl}.pdf')
+        out_path = os.path.join(OUT_DIR, f'{title} path loss {pl}.pdf')
         render_zoom(ber[pl], half_lam, out_path)
-    np.savez_compressed(os.path.join(OUT_DIR, f'{title} - BER zoom R1.npz'),
+    np.savez_compressed(result_file,
                         ber_product=ber['product'], ber_active=ber['active'],
                         offsets_m=offsets, lambda_m=LAMBDA,
                         num_symbols=hm.globals['num_symbols'])
