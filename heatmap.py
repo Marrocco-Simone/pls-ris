@@ -1427,7 +1427,7 @@ def visualize_ber_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
 def visualize_snr_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
     """Render the SNR PDFs, in two styles per path loss model:
 
-    - "SNR path loss {product,active}": fixed -50..100 dB scale, shared
+    - "SNR path loss {product,active}": fixed 0..100 dB scale, shared
       legend files;
     - "SNR dynamic path loss {product,active}": afmhot (black = low SNR) with
       the color scale fitted to the 2-98 percentile of the data and an
@@ -1449,8 +1449,8 @@ def visualize_snr_maps(ber_heatmap: HeatmapGenerator, title: str) -> None:
     snr_product = ber_heatmap.stat_grids['SNR path loss product']
     snr_active = ber_heatmap.stat_grids['SNR path loss active']
 
-    ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=snr_product, cmap='afmhot', label='SNR', show_receivers_values=True, show_legend=False, vmin=-50.0, vmax=100.0)
-    ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=snr_active, cmap='afmhot', label='SNR', show_receivers_values=True, show_legend=False, vmin=-50.0, vmax=100.0)
+    ber_heatmap.visualize(title=f"{title} - SNR path loss product", grid=snr_product, cmap='afmhot', label='SNR', show_receivers_values=True, show_legend=False, vmin=0.0, vmax=100.0)
+    ber_heatmap.visualize(title=f"{title} - SNR path loss active", grid=snr_active, cmap='afmhot', label='SNR', show_receivers_values=True, show_legend=False, vmin=0.0, vmax=100.0)
 
     product_range = _fitted_range(snr_product)
     if product_range is not None:
