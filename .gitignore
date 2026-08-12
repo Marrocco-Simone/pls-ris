@@ -17,3 +17,5 @@ visualize_scenarios
 *.synctex.gz
 .DS_Store
 ._.DS_Store
+report/
+sync*.sh
