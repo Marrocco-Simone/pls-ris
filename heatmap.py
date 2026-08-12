@@ -1361,26 +1361,32 @@ def process_point(ber_heatmap: HeatmapGenerator, point_grid: Point) -> Tuple[
                 diag_count[path_loss] += 1
 
         if globals['use_noise_floor']:
-            noise = create_random_noise_vector_from_noise_floor(globals['K'])
+            noise_floor = create_random_noise_vector_from_noise_floor(globals['K'])
+            noise: Dict[PathLoss, ndarray] = {pl: noise_floor for pl in path_loss_types}
         else:
-            power_ref = calculate_channel_power(B) if has_direct_path else calculate_channel_power(effective_channel['product'])
-            noise = create_random_noise_vector_from_snr(globals['K'], globals['snr_db'], power_ref)
+            noise = {}
+            for path_loss in path_loss_types:
+                power_ref = calculate_channel_power(B) if has_direct_path else calculate_channel_power(effective_channel[path_loss])
+                noise[path_loss] = create_random_noise_vector_from_snr(globals['K'], globals['snr_db'], power_ref)
 
         for path_loss in path_loss_types:
             if has_direct_path:
-                errors[path_loss] += simulate_ssk_transmission_direct(globals['K'], B, effective_channel[path_loss], noise, globals['Pt_dbm'])
+                errors[path_loss] += simulate_ssk_transmission_direct(globals['K'], B, effective_channel[path_loss], noise[path_loss], globals['Pt_dbm'])
             else:
-                errors[path_loss] += simulate_ssk_transmission_reflection(globals['K'], effective_channel[path_loss], noise, globals['Pt_dbm'])
+                errors[path_loss] += simulate_ssk_transmission_reflection(globals['K'], effective_channel[path_loss], noise[path_loss], globals['Pt_dbm'])
 
-        noise_power = calculate_signal_power(noise)
-        if noise_power > 0:
-            for path_loss in path_loss_types:
-                total_channel = (B + effective_channel[path_loss]) if has_direct_path else effective_channel[path_loss]
-                signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], total_channel, globals['Pt_dbm'])
-                if signal_power > 0:
-                    snr_accum[path_loss] += 10 * np.log10(signal_power / noise_power)
-                    snr_count[path_loss] += 1
-            if has_direct_path:
+        for path_loss in path_loss_types:
+            noise_power = calculate_signal_power(noise[path_loss])
+            if noise_power <= 0:
+                continue
+            total_channel = (B + effective_channel[path_loss]) if has_direct_path else effective_channel[path_loss]
+            signal_power = calculate_signal_power_from_channel_using_ssk(globals['K'], total_channel, globals['Pt_dbm'])
+            if signal_power > 0:
+                snr_accum[path_loss] += 10 * np.log10(signal_power / noise_power)
+                snr_count[path_loss] += 1
+        if has_direct_path:
+            noise_power = calculate_signal_power(noise['product'])
+            if noise_power > 0:
                 power_T = calculate_signal_power_from_channel_using_ssk(globals['K'], B, globals['Pt_dbm'])
                 if power_T > 0:
                     snr_T_accum += 10 * np.log10(power_T / noise_power)
