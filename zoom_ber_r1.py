@@ -39,7 +39,8 @@ import compute_sionna_channels as csc
 import heatmap as hm
 from heatmap_situations import situations, Situation, Point, ChannelMatrix
 from heatmap_utils import line_intersects_building, is_point_inside_building
-from noise_power_utils import create_random_noise_vector_from_noise_floor
+from noise_power_utils import calculate_signal_power, create_random_noise_vector_from_noise_floor
+from heatmap_utils import calculate_signal_power_from_channel_using_ssk
 from ber import simulate_ssk_transmission_direct, simulate_ssk_transmission_reflection
 from sionna_utils import Actor, create_tx_actor, create_ris_actor, calculate_orientation, resolve_ris_yaw
 from sionna.rt import load_scene, Camera, PathSolver, mi  # pyright: ignore[reportMissingImports]
@@ -183,17 +184,17 @@ def fine_grid_offsets(half_lam: float, step_lam: float) -> np.ndarray:
     return np.arange(-n, n + 1) * step_lam * LAMBDA
 
 
-def compute_fine_channels(situation: Situation, offsets: np.ndarray,
-                          half_lam: float, step_lam: float) -> ChannelMatrix:
-    """Ray-trace source->point channels for every fine point around R1.
-    Cached to an npz; points already present are skipped on rerun."""
+def compute_fine_channels(situation: Situation, receiver: Point, r_label: str,
+                          offsets: np.ndarray, step_lam: float) -> ChannelMatrix:
+    """Ray-trace source->point channels for every fine point around the given
+    receiver. Cached to an npz keyed by step only (points are keyed by their
+    coordinates), so enlarging --half_lam reuses all inner points."""
     sg = csc.sionna_globals
     name = situation['simulation_name']
-    r1 = situation['receivers'][0]
     cache_file = os.path.join(
         OUT_DIR,
         f"zoom_channels_{name}_K{sg['K']}_N{sg['N']}_depth{sg['max_depth']}"
-        f"_half{half_lam:g}_step{step_lam:g}.npz")
+        f"_step{step_lam:g}_{r_label}.npz")
 
     if os.path.exists(cache_file):
         data = np.load(cache_file, allow_pickle=True)
@@ -207,7 +208,7 @@ def compute_fine_channels(situation: Situation, offsets: np.ndarray,
     points = []
     for dy in offsets:
         for dx in offsets:
-            point: Point = {'x': r1['x'] + dx, 'y': r1['y'] + dy}
+            point: Point = {'x': receiver['x'] + dx, 'y': receiver['y'] + dy}
             if (point['x'], point['y']) in done:
                 continue
             if is_point_inside_building(point, situation['buildings']):
@@ -226,7 +227,7 @@ def compute_fine_channels(situation: Situation, offsets: np.ndarray,
     scene, cam, p_solver = open_scene(situation)
     source_actors, source_points = build_source_actors(situation)
     since_checkpoint = 0
-    for idx, point in enumerate(tqdm(points, desc=f'Fine grid around R1 ({name})')):
+    for idx, point in enumerate(tqdm(points, desc=f'Fine grid around {r_label} ({name})')):
         compute_dest_channels(scene, cam, p_solver, situation, point,
                               f'Zoom_{idx}', sg['K'], fine,
                               source_actors, source_points)
@@ -246,8 +247,9 @@ def compute_fine_channels(situation: Situation, offsets: np.ndarray,
 
 
 def evaluate_point(bh: 'hm.HeatmapGenerator', situation: Situation, point: Point,
-                   channel_gain_from: Dict[str, np.ndarray]) -> Dict[str, float]:
-    """Same symbol loop as heatmap.process_point, for an arbitrary metric point."""
+                   channel_gain_from: Dict[str, np.ndarray]) -> Dict[str, Dict[str, float]]:
+    """Same symbol loop as heatmap.process_point, for an arbitrary metric point.
+    Returns {'ber': {...}, 'snr': {...}} per path loss model."""
     K = hm.globals['K']
     num_symbols = hm.globals['num_symbols']
     buildings = situation['buildings']
@@ -276,9 +278,12 @@ def evaluate_point(bh: 'hm.HeatmapGenerator', situation: Situation, point: Point
         total_attens[p_label] = bh.chain_attens[p_label] * leaf_atten
 
     if not total_attens and not has_direct_path:
-        return {'product': np.nan, 'active': np.nan}
+        return {'ber': {'product': np.nan, 'active': np.nan},
+                'snr': {'product': np.nan, 'active': np.nan}}
 
     errors = {'product': 0, 'active': 0}
+    snr_accum = {'product': 0.0, 'active': 0.0}
+    snr_count = {'product': 0, 'active': 0}
     for n in range(num_symbols):
         effective_channel = {
             'product': np.zeros((K, K), dtype=complex),
@@ -296,25 +301,39 @@ def evaluate_point(bh: 'hm.HeatmapGenerator', situation: Situation, point: Point
                 errors[pl] += simulate_ssk_transmission_direct(K, B, effective_channel[pl], noise, hm.globals['Pt_dbm'])
             else:
                 errors[pl] += simulate_ssk_transmission_reflection(K, effective_channel[pl], noise, hm.globals['Pt_dbm'])
-    return {pl: errors[pl] / num_symbols for pl in ('product', 'active')}
+        noise_power = calculate_signal_power(noise)
+        if noise_power > 0:
+            for pl in ('product', 'active'):
+                total_channel = (B + effective_channel[pl]) if has_direct_path else effective_channel[pl]
+                signal_power = calculate_signal_power_from_channel_using_ssk(K, total_channel, hm.globals['Pt_dbm'])
+                if signal_power > 0:
+                    snr_accum[pl] += 10 * np.log10(signal_power / noise_power)
+                    snr_count[pl] += 1
+    return {
+        'ber': {pl: errors[pl] / num_symbols for pl in ('product', 'active')},
+        'snr': {pl: (snr_accum[pl] / snr_count[pl]) if snr_count[pl] > 0 else np.nan
+                for pl in ('product', 'active')},
+    }
 
 
 _eval_ctx = None
+_EMPTY_RESULT = {'ber': {'product': np.nan, 'active': np.nan},
+                 'snr': {'product': np.nan, 'active': np.nan}}
 
 
-def _eval_init(bh, situation, fine, r1, offsets):
+def _eval_init(bh, situation, fine, receiver, offsets):
     global _eval_ctx
-    _eval_ctx = (bh, situation, fine, r1, offsets)
+    _eval_ctx = (bh, situation, fine, receiver, offsets)
     unique_seed = (int(time.time() * 1000000) % (2 ** 32) + os.getpid() * 1000) % (2 ** 32)
     np.random.seed(unique_seed)
 
 
 def _eval_cell(cell):
     j, i = cell
-    bh, situation, fine, r1, offsets = _eval_ctx
-    point: Point = {'x': r1['x'] + offsets[i], 'y': r1['y'] + offsets[j]}
+    bh, situation, fine, receiver, offsets = _eval_ctx
+    point: Point = {'x': receiver['x'] + offsets[i], 'y': receiver['y'] + offsets[j]}
     if is_point_inside_building(point, situation['buildings']):
-        return j, i, {'product': np.nan, 'active': np.nan}
+        return j, i, _EMPTY_RESULT
     channel_gain_from: Dict[str, np.ndarray] = {}
     for label, lp in bh.points.items():
         if label[0] == 'R':
@@ -323,27 +342,31 @@ def _eval_cell(cell):
         if channel is not None:
             channel_gain_from[label] = channel
     if not channel_gain_from:
-        return j, i, {'product': np.nan, 'active': np.nan}
+        return j, i, _EMPTY_RESULT
     return j, i, evaluate_point(bh, situation, point, channel_gain_from)
 
 
-def render_zoom(ber: np.ndarray, half_lam: float, out_path: str) -> None:
+def _render_map(grid: np.ndarray, half_lam: float, out_path: str,
+                cmap_name: str, vmin: float, vmax: float,
+                cbar_label: str, cbar_ticks=None) -> None:
     # configure_latex() (run by HeatmapGenerator's scenario render) sets large
     # global font sizes; use explicit sizes here so the ticks stay readable.
     fig, ax = plt.subplots(figsize=(5, 4.2))
-    cmap = plt.get_cmap('viridis').copy()
+    cmap = plt.get_cmap(cmap_name).copy()
     cmap.set_bad(color='gray')
-    im = ax.imshow(ber, origin='lower', cmap=cmap, vmin=0.0, vmax=0.5,
+    im = ax.imshow(grid, origin='lower', cmap=cmap, vmin=vmin, vmax=vmax,
                    extent=(-half_lam, half_lam, -half_lam, half_lam))
     ax.set_xlabel(r'$x$ offset from receiver ($\lambda$)', fontsize=14)
     ax.set_ylabel(r'$y$ offset from receiver ($\lambda$)', fontsize=14)
-    ticks = np.arange(-np.floor(half_lam * 2) / 2, half_lam + 0.01, 0.5)
+    tick_step = 0.5 if half_lam <= 2 else 1.0
+    ticks = np.arange(-np.floor(half_lam / tick_step) * tick_step,
+                      half_lam + 0.01, tick_step)
     ax.set_xticks(ticks)
     ax.set_yticks(ticks)
     ax.tick_params(labelsize=12)
     ax.grid(True, color='white', alpha=0.25, linewidth=0.5)
-    cbar = fig.colorbar(im, ax=ax, ticks=np.arange(0.0, 0.51, 0.1))
-    cbar.set_label('BER', fontsize=14)
+    cbar = fig.colorbar(im, ax=ax, ticks=cbar_ticks)
+    cbar.set_label(cbar_label, fontsize=14)
     cbar.ax.tick_params(labelsize=12)
     fig.tight_layout()
     fig.savefig(out_path, format='pdf', bbox_inches='tight')
@@ -351,66 +374,92 @@ def render_zoom(ber: np.ndarray, half_lam: float, out_path: str) -> None:
     print(f'Saved {out_path}')
 
 
+def render_zoom(ber: np.ndarray, half_lam: float, out_path: str) -> None:
+    _render_map(ber, half_lam, out_path, 'viridis', 0.0, 0.5, 'BER',
+                cbar_ticks=np.arange(0.0, 0.51, 0.1))
+
+
+def render_snr_zoom(snr: np.ndarray, half_lam: float, out_path: str) -> None:
+    """SNR map in the dynamic style of the paper (afmhot, 2-98 percentile scale)."""
+    vals = snr[np.isfinite(snr)]
+    if vals.size == 0:
+        print(f'No finite SNR values, skipping {out_path}')
+        return
+    lo, hi = np.percentile(vals, [2, 98])
+    if hi <= lo:
+        lo, hi = float(vals.min()), float(vals.max() + 1e-9)
+    _render_map(snr, half_lam, out_path, 'afmhot', float(lo), float(hi), 'SNR [dB]')
+
+
+def render_results(base: str, r_label: str, ber: Dict[str, np.ndarray],
+                   snr: Dict[str, np.ndarray], half_lam: float) -> None:
+    tag = f"symbols{hm.globals['num_symbols']}"
+    for pl in ('product', 'active'):
+        render_zoom(ber[pl], half_lam, os.path.join(
+            OUT_DIR, f'{base} - BER zoom {r_label} {tag} path loss {pl}.pdf'))
+        render_snr_zoom(snr[pl], half_lam, os.path.join(
+            OUT_DIR, f'{base} - SNR zoom {r_label} {tag} path loss {pl}.pdf'))
+
+
 def run_scenario(situation: Situation, half_lam: float, step_lam: float) -> None:
     name = situation['simulation_name']
     print(f"\n{'=' * 60}\nScenario: {name}\n{'=' * 60}")
 
-    title = (f"{name} (K = {hm.globals['K']}, N = {hm.globals['N']}) - "
-             f"BER zoom R1 symbols{hm.globals['num_symbols']}")
-    result_file = os.path.join(OUT_DIR, f'{title}.npz')
-    # Runs before the symbols tag existed saved the same data under this name.
-    legacy_file = os.path.join(
-        OUT_DIR, f"{name} (K = {hm.globals['K']}, N = {hm.globals['N']}) - BER zoom R1.npz")
-
-    for candidate in (result_file, legacy_file):
-        if not os.path.exists(candidate):
-            continue
-        data = np.load(candidate)
-        if int(data['num_symbols']) != hm.globals['num_symbols']:
-            continue
-        print(f'Result data found ({candidate}); re-rendering the PDFs only.')
-        half_saved = float(data['offsets_m'].max() / data['lambda_m'])
-        for pl in ('product', 'active'):
-            out_path = os.path.join(OUT_DIR, f'{title} path loss {pl}.pdf')
-            render_zoom(data[f'ber_{pl}'], half_saved, out_path)
-        if candidate == legacy_file:
-            np.savez_compressed(result_file, **{k: data[k] for k in data.files})
-            print(f'Copied result data to {result_file}')
-        return
-
-    fixed = load_or_compute_fixed_channels(situation)
+    base = f"{name} (K = {hm.globals['K']}, N = {hm.globals['N']})"
     offsets = fine_grid_offsets(half_lam, step_lam)
     n_side = len(offsets)
     print(f'Zoom grid: {n_side} x {n_side} points, step {step_lam:g} lambda '
           f'({step_lam * LAMBDA * 1000:.1f} mm), square side {2 * half_lam:g} lambda '
           f'({2 * half_lam * LAMBDA * 100:.1f} cm)')
-    fine = compute_fine_channels(situation, offsets, half_lam, step_lam)
 
-    hm.results_folder = OUT_DIR
-    hm.results_folder_pdf = OUT_DIR
-    hm.results_folder_data = OUT_DIR
-    bh = hm.HeatmapGenerator(situation, fixed)
-    bh.precompute_ris_configurations(hm.globals['num_symbols'])
+    fixed = None
+    bh = None
+    for r_idx, receiver in enumerate(situation['receivers']):
+        r_label = f'R{r_idx + 1}'
+        result_file = os.path.join(
+            OUT_DIR, f"{base} - zoom {r_label} symbols{hm.globals['num_symbols']}.npz")
 
-    r1 = situation['receivers'][0]
-    cells = [(j, i) for j in range(n_side) for i in range(n_side)]
-    ber = {pl: np.full((n_side, n_side), np.nan) for pl in ('product', 'active')}
-    n_processes = min(cpu_count(), hm.max_cpu_count)
-    print(f'Evaluating BER on {len(cells)} points with {n_processes} CPU cores.')
-    with Pool(processes=n_processes, initializer=_eval_init,
-              initargs=(bh, situation, fine, r1, offsets)) as pool:
-        for j, i, res in tqdm(pool.imap(_eval_cell, cells), total=len(cells),
-                              desc='BER zoom points'):
-            for pl in ('product', 'active'):
-                ber[pl][j, i] = res[pl]
+        if os.path.exists(result_file):
+            data = np.load(result_file)
+            required = {'ber_product', 'ber_active', 'snr_product', 'snr_active'}
+            if required <= set(data.files) and data['ber_product'].shape[0] >= n_side:
+                print(f'Result data found for {r_label}; re-rendering the PDFs only.')
+                half_saved = float(data['offsets_m'].max() / data['lambda_m'])
+                ber = {pl: data[f'ber_{pl}'] for pl in ('product', 'active')}
+                snr = {pl: data[f'snr_{pl}'] for pl in ('product', 'active')}
+                render_results(base, r_label, ber, snr, half_saved)
+                continue
 
-    for pl in ('product', 'active'):
-        out_path = os.path.join(OUT_DIR, f'{title} path loss {pl}.pdf')
-        render_zoom(ber[pl], half_lam, out_path)
-    np.savez_compressed(result_file,
-                        ber_product=ber['product'], ber_active=ber['active'],
-                        offsets_m=offsets, lambda_m=LAMBDA,
-                        num_symbols=hm.globals['num_symbols'])
+        if fixed is None:
+            fixed = load_or_compute_fixed_channels(situation)
+        fine = compute_fine_channels(situation, receiver, r_label, offsets, step_lam)
+
+        if bh is None:
+            hm.results_folder = OUT_DIR
+            hm.results_folder_pdf = OUT_DIR
+            hm.results_folder_data = OUT_DIR
+            bh = hm.HeatmapGenerator(situation, fixed)
+            bh.precompute_ris_configurations(hm.globals['num_symbols'])
+
+        cells = [(j, i) for j in range(n_side) for i in range(n_side)]
+        ber = {pl: np.full((n_side, n_side), np.nan) for pl in ('product', 'active')}
+        snr = {pl: np.full((n_side, n_side), np.nan) for pl in ('product', 'active')}
+        n_processes = min(cpu_count(), hm.max_cpu_count)
+        print(f'Evaluating {len(cells)} points around {r_label} with {n_processes} CPU cores.')
+        with Pool(processes=n_processes, initializer=_eval_init,
+                  initargs=(bh, situation, fine, receiver, offsets)) as pool:
+            for j, i, res in tqdm(pool.imap(_eval_cell, cells), total=len(cells),
+                                  desc=f'Zoom points ({r_label})'):
+                for pl in ('product', 'active'):
+                    ber[pl][j, i] = res['ber'][pl]
+                    snr[pl][j, i] = res['snr'][pl]
+
+        render_results(base, r_label, ber, snr, half_lam)
+        np.savez_compressed(result_file,
+                            ber_product=ber['product'], ber_active=ber['active'],
+                            snr_product=snr['product'], snr_active=snr['active'],
+                            offsets_m=offsets, lambda_m=LAMBDA,
+                            num_symbols=hm.globals['num_symbols'])
 
 
 def main() -> None:
